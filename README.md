@@ -32,6 +32,72 @@ Its objectives are to:
 - Python 3.12.10
 - Windows, PowerShell, VS Code, and a local `.venv` environment
 
+## Data Foundation
+
+All project data is synthetic and is generated deterministically by `data/generate_data.py` with its fixed seed of `2026`. The raw `orders.csv` file is deliberately dirty so that Part A can demonstrate cleaning and audit controls. It must not be treated as a cleaned modelling dataset.
+
+### Reproducing dataset generation
+
+Run these commands from the repository root after activating or addressing the local virtual environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe data/generate_data.py
+```
+
+The generator needs NumPy and pandas and writes its outputs into `data/`. Do not modify the original generator: it is deterministic and forms the reproducible source of all project data.
+
+### Verified generation results
+
+| Check | Verified result |
+| --- | ---: |
+| Raw orders | 12,400 |
+| Unique orders | 12,000 |
+| Exact duplicate rows | 400 |
+| Cancellation rate before deliberate dirt | 6.53% |
+| Restaurants | 240 |
+| Customers | 1,800 |
+| Interactions | 19,694 |
+| Interaction-panel sparsity | 91.79% |
+| Support tickets | 600 |
+| Help-centre documents | 18 |
+| Golden retrieval questions | 16 |
+
+### `orders.csv` data dictionary
+
+`orders.csv` is the raw, deliberately dirty order table. `delivery_time_min` is the Part B ETA-regression target and `cancelled` is the Part B cancellation-risk target. `refund_issued` is recorded after the order outcome and is therefore potentially leaky for predictive modelling.
+
+| Column | Meaning | Unit / valid form | Modelling note |
+| --- | --- | --- | --- |
+| `order_id` | Unique order identifier before duplicate rows are removed. | Integer identifier | Exclude from predictive features; identifier only. |
+| `customer_id` | Identifier that joins an order to `customers.csv`. | Integer identifier | Join key; do not use as a direct predictive feature without a justified leakage-safe transformation. |
+| `restaurant_id` | Identifier that joins an order to `restaurants.csv`. | Integer identifier | Join key; may be represented with training-only frequency encoding. |
+| `order_ts` | Order timestamp. Raw values use both `YYYY-MM-DD HH:MM` and `DD/MM/YYYY HH:MM` formats. | Date/time text in the raw file | Parse explicitly before deriving time features. |
+| `city` | Customer/order city, with case, whitespace and `Bangalore` spelling variants in raw data. | Bengaluru, Mumbai, Delhi, Hyderabad or Pune after cleaning | Categorical feature and reporting segment. |
+| `items` | Number of items in the basket. | Count; raw data includes 25 impossible zero values | Keep extreme valid baskets for Part C anomaly detection. |
+| `order_value_inr` | Total basket value. Some raw values are formatted as text such as `INR 1,240`. | Indian Rupees (INR) | Convert to numeric; extreme valid values are deliberate anomalies. |
+| `distance_km` | Restaurant-to-customer distance. | Kilometres; raw data includes missing values and 15 negative values | Remove negative values; impute later from training data only. |
+| `prep_time_min` | Kitchen preparation time. | Minutes; raw data includes missing values | Feature availability at prediction time must be explicitly justified; impute within leak-safe pipelines if used. |
+| `rider_load` | Orders already assigned to the rider. | Count; raw data includes missing values | Feature availability at prediction time must be explicitly justified; impute within leak-safe pipelines if used. |
+| `weather` | Weather at ordering/delivery time. | `clear`, `rain`, `heavy_rain`; raw text `NA` represents missing | Convert text `NA` to a true missing value during cleaning. |
+| `payment_mode` | Chosen payment method. | `upi`, `card`, `cod` or `wallet` | Categorical candidate feature; used in Part A association testing. |
+| `promo_used` | Whether a promotion was used. | Binary 0/1 | Candidate feature. |
+| `delivery_time_min` | Actual delivery duration. | Minutes | **Part B Stage 1 regression target**; unavailable as an order-time feature and leaky for cancellation modelling. |
+| `cancelled` | Whether the order was cancelled. | Binary 0/1 | **Part B Stage 2/3 classification target**; never include as a feature. |
+| `refund_issued` | Whether a refund was issued after the order outcome. | Binary 0/1 | **Potentially leaky:** explicitly exclude from order-time models. |
+
+### Other generated data files
+
+| File | Contents and intended use |
+| --- | --- |
+| `data/restaurants.csv` | 240 restaurants with `restaurant_id`, cuisine, rating, average preparation time and price tier. Joined to orders for Part A analysis and Part B features. |
+| `data/customers.csv` | 1,800 customers with city and four behavioural fields (`monthly_orders`, average order value, promo share and late-night share) for Part C segmentation. |
+| `data/anomaly_truth.csv` | The `order_id` values of 120 deliberately injected abnormal baskets. Use only to score Part C anomaly detectors, not to train them. |
+| `data/interactions.csv` | Sparse user–restaurant ratings (`user_id`, `restaurant_id`, `rating`) for Part C collaborative filtering. Its `user_id` is not `customers.csv`'s `customer_id`. |
+| `data/tickets.csv` | 600 labelled support-ticket texts across delivery delay, refund, wrong item, payment failure, food quality and account categories for Part D triage. |
+| `data/help_center.json` | 18 help-centre policy documents, each with `doc_id` and `text`, for Part D retrieval and grounded answers. |
+| `data/golden_set.json` | 16 policy questions with their expected document IDs for Part D retrieval evaluation. |
+
 ## Status
 
 **Under development.**
