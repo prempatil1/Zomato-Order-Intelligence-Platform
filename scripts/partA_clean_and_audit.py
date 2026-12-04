@@ -1,4 +1,4 @@
-"""Run Part A cleaning steps 1–4 and write the initial audit report.
+"""Run Part A Tasks 2–4 and write the current incomplete audit report.
 
 Run from the repository root with:
     python -m scripts.partA_clean_and_audit
@@ -9,8 +9,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+from sklearn.model_selection import train_test_split
 
-from src.cleaning import clean_orders, validate_clean_orders
+from src.cleaning import (
+    clean_orders,
+    flag_outliers,
+    impute_train_test,
+    validate_clean_orders,
+)
 
 
 REFERENCE_COUNTS = {
@@ -21,6 +27,10 @@ REFERENCE_COUNTS = {
     "After step 4: remove impossible values": {"row_count": 11_960, "missing_cells": 1_437},
 }
 REPORT_PATH = Path("reports/partA_data_audit.md")
+TRAIN_PATH = Path("data/train.csv")
+TEST_PATH = Path("data/test.csv")
+TRAIN_IMPUTED_PATH = Path("data/train_imputed.csv")
+TEST_IMPUTED_PATH = Path("data/test_imputed.csv")
 
 
 def build_reference_comparison(audit: pd.DataFrame) -> pd.DataFrame:
@@ -40,19 +50,188 @@ def build_reference_comparison(audit: pd.DataFrame) -> pd.DataFrame:
     return comparison
 
 
-def write_initial_report(audit: pd.DataFrame, comparison: pd.DataFrame) -> None:
-    """Write only the Part A cleaning audit evidence available at this stage."""
+def split_clean_orders(
+    cleaned_orders: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Create and verify the required cancellation-stratified 80/20 split."""
+
+    train_orders, test_orders = train_test_split(
+        cleaned_orders,
+        test_size=0.2,
+        random_state=42,
+        stratify=cleaned_orders["cancelled"],
+    )
+    train_order_ids = set(train_orders["order_id"])
+    test_order_ids = set(test_orders["order_id"])
+    assert train_order_ids.isdisjoint(test_order_ids), (
+        "Train and test sets must not share order IDs."
+    )
+    assert len(train_orders) + len(test_orders) == len(cleaned_orders), (
+        "The train/test split lost or duplicated orders."
+    )
+    assert len(train_orders) == 9_568, "Training split must contain 9,568 orders."
+    assert len(test_orders) == 2_392, "Test split must contain 2,392 orders."
+
+    overall_rate = float(cleaned_orders["cancelled"].mean())
+    train_rate = float(train_orders["cancelled"].mean())
+    test_rate = float(test_orders["cancelled"].mean())
+    assert abs(train_rate - overall_rate) <= 0.001, (
+        "Training cancellation rate was not approximately preserved by stratification."
+    )
+    assert abs(test_rate - overall_rate) <= 0.001, (
+        "Test cancellation rate was not approximately preserved by stratification."
+    )
+
+    split_summary = pd.DataFrame(
+        [
+            {
+                "subset": "All cleaned orders",
+                "rows": len(cleaned_orders),
+                "cancelled_orders": int(cleaned_orders["cancelled"].sum()),
+                "cancellation_rate": overall_rate,
+            },
+            {
+                "subset": "Training",
+                "rows": len(train_orders),
+                "cancelled_orders": int(train_orders["cancelled"].sum()),
+                "cancellation_rate": train_rate,
+            },
+            {
+                "subset": "Test",
+                "rows": len(test_orders),
+                "cancelled_orders": int(test_orders["cancelled"].sum()),
+                "cancellation_rate": test_rate,
+            },
+        ]
+    )
+    return train_orders, test_orders, split_summary
+
+
+def build_processing_audit(
+    cleaning_audit: pd.DataFrame,
+    flagged_train: pd.DataFrame,
+    flagged_test: pd.DataFrame,
+    outlier_info: dict[str, float | int],
+    imputed_train: pd.DataFrame,
+    imputed_test: pd.DataFrame,
+    imputation_info: dict[str, float | int | str],
+) -> pd.DataFrame:
+    """Append split-specific outlier and imputation evidence to cleaning records."""
+
+    audit = cleaning_audit.copy()
+    audit.insert(1, "subset", "All cleaned orders")
+    later_records = pd.DataFrame(
+        [
+            {
+                "stage": "After IQR outlier flagging",
+                "subset": "Training",
+                "row_count": len(flagged_train),
+                "missing_cells": outlier_info["train_missing_cells"],
+            },
+            {
+                "stage": "After IQR outlier flagging",
+                "subset": "Test",
+                "row_count": len(flagged_test),
+                "missing_cells": outlier_info["test_missing_cells"],
+            },
+            {
+                "stage": "After training-only imputation",
+                "subset": "Training",
+                "row_count": len(imputed_train),
+                "missing_cells": imputation_info["train_missing_cells_after"],
+            },
+            {
+                "stage": "After training-only imputation",
+                "subset": "Test",
+                "row_count": len(imputed_test),
+                "missing_cells": imputation_info["test_missing_cells_after"],
+            },
+        ]
+    )
+    return pd.concat([audit, later_records], ignore_index=True)
+
+
+def write_part_a_report(
+    cleaning_audit: pd.DataFrame,
+    comparison: pd.DataFrame,
+    processing_audit: pd.DataFrame,
+    split_summary: pd.DataFrame,
+    outlier_info: dict[str, float | int],
+    imputation_info: dict[str, float | int | str],
+) -> None:
+    """Write Task 4 evidence while marking later Part A work as pending."""
+
+    iqr_statistics = pd.DataFrame(
+        [
+            {
+                "source_subset": "Training only",
+                "q1": outlier_info["q1"],
+                "q3": outlier_info["q3"],
+                "iqr": outlier_info["iqr"],
+                "lower_fence": outlier_info["lower_fence"],
+                "upper_fence": outlier_info["upper_fence"],
+            }
+        ]
+    )
+    outlier_counts = pd.DataFrame(
+        [
+            {"subset": "Training", "outlier_count": outlier_info["train_outlier_count"]},
+            {"subset": "Test", "outlier_count": outlier_info["test_outlier_count"]},
+        ]
+    )
+    imputation_values = pd.DataFrame(
+        [
+            {
+                "column": "distance_km",
+                "training_derived_value": imputation_info["distance_km_median"],
+            },
+            {
+                "column": "prep_time_min",
+                "training_derived_value": imputation_info["prep_time_min_median"],
+            },
+            {
+                "column": "rider_load",
+                "training_derived_value": imputation_info["rider_load_median"],
+            },
+            {
+                "column": "weather",
+                "training_derived_value": imputation_info["weather_mode"],
+            },
+        ]
+    )
+    missing_value_counts = pd.DataFrame(
+        [
+            {
+                "subset": "Training",
+                "missing_cells_before_imputation": imputation_info[
+                    "train_missing_cells_before"
+                ],
+                "missing_cells_after_imputation": imputation_info[
+                    "train_missing_cells_after"
+                ],
+            },
+            {
+                "subset": "Test",
+                "missing_cells_before_imputation": imputation_info[
+                    "test_missing_cells_before"
+                ],
+                "missing_cells_after_imputation": imputation_info[
+                    "test_missing_cells_after"
+                ],
+            },
+        ]
+    )
 
     report = "\n".join(
         [
             "# Part A — Data Cleaning and Initial Audit",
             "",
-            "> **Status: incomplete.** This report currently covers only cleaning steps 1–4 and post-cleaning assertions.",
-            "> Train/test splitting, outlier flags, imputation, EDA, merges, NumPy analysis and hypothesis tests remain pending.",
+            "> **Status: incomplete.** This report covers cleaning steps 1–4, validation, the stratified split, IQR outlier flags and training-only imputation.",
+            "> Tasks 5–8 (merges, NumPy analysis, EDA and hypothesis tests) remain pending.",
             "",
             "## Cleaning audit (actual computed results)",
             "",
-            audit.to_markdown(index=False),
+            cleaning_audit.to_markdown(index=False),
             "",
             "## Reference comparison",
             "",
@@ -60,9 +239,37 @@ def write_initial_report(audit: pd.DataFrame, comparison: pd.DataFrame) -> None:
             "",
             comparison.to_markdown(index=False),
             "",
+            "## Cleaning and preprocessing audit",
+            "",
+            "Outlier flags preserve every row and basket value. Missing-cell totals cover distance, preparation time, rider load and weather.",
+            "",
+            processing_audit.to_markdown(index=False),
+            "",
+            "## Stratified train-test split",
+            "",
+            "The split uses `test_size=0.2`, `random_state=42` and `stratify=cleaned_orders[\"cancelled\"]`. Order-ID overlap and row-conservation assertions passed before preprocessing.",
+            "",
+            split_summary.to_markdown(index=False),
+            "",
+            "## IQR outlier flagging",
+            "",
+            "All quartiles and fences are calculated from training `order_value_inr` only, then applied unchanged to both subsets.",
+            "",
+            iqr_statistics.to_markdown(index=False),
+            "",
+            outlier_counts.to_markdown(index=False),
+            "",
+            "## Training-only imputation",
+            "",
+            "Numeric medians and the weather mode are calculated from training data only and applied to both subsets. Assertions confirm no missing values remain and that row counts, IDs, targets, flags and originally non-missing values are unchanged.",
+            "",
+            imputation_values.to_markdown(index=False),
+            "",
+            missing_value_counts.to_markdown(index=False),
+            "",
             "## Validation",
             "",
-            "All required post-cleaning plain-assert checks passed for this run.",
+            "All required post-cleaning plain-assert checks and Task 4 split/imputation assertions passed for this run.",
             "",
         ]
     )
@@ -76,18 +283,53 @@ def main() -> None:
     cleaned_orders, audit_records = clean_orders(raw_orders)
     validate_clean_orders(cleaned_orders)
 
-    audit = pd.DataFrame(audit_records)
-    comparison = build_reference_comparison(audit)
+    cleaning_audit = pd.DataFrame(audit_records)
+    comparison = build_reference_comparison(cleaning_audit)
+    train_orders, test_orders, split_summary = split_clean_orders(cleaned_orders)
+    flagged_train, flagged_test, outlier_info = flag_outliers(train_orders, test_orders)
+    imputed_train, imputed_test, imputation_info = impute_train_test(
+        flagged_train, flagged_test
+    )
+
+    flagged_train.to_csv(TRAIN_PATH, index=False)
+    flagged_test.to_csv(TEST_PATH, index=False)
+    imputed_train.to_csv(TRAIN_IMPUTED_PATH, index=False)
+    imputed_test.to_csv(TEST_IMPUTED_PATH, index=False)
+
+    processing_audit = build_processing_audit(
+        cleaning_audit,
+        flagged_train,
+        flagged_test,
+        outlier_info,
+        imputed_train,
+        imputed_test,
+        imputation_info,
+    )
 
     print("Cleaning audit (actual computed results):")
-    print(audit.to_string(index=False))
+    print(cleaning_audit.to_string(index=False))
     print(f"\nCleaned row count: {len(cleaned_orders)}")
     print("Data quality assertions: PASS")
     print("\nReference comparison:")
     print(comparison.to_string(index=False))
+    print("\nStratified split summary:")
+    print(split_summary.to_string(index=False))
+    print("\nTraining-derived IQR statistics:")
+    print(pd.DataFrame([outlier_info]).to_string(index=False))
+    print("\nTraining-only imputation values:")
+    print(pd.DataFrame([imputation_info]).to_string(index=False))
 
-    write_initial_report(audit, comparison)
-    print(f"\nWrote incomplete initial audit report: {REPORT_PATH}")
+    write_part_a_report(
+        cleaning_audit,
+        comparison,
+        processing_audit,
+        split_summary,
+        outlier_info,
+        imputation_info,
+    )
+    print(f"\nSaved flagged datasets: {TRAIN_PATH}, {TEST_PATH}")
+    print(f"Saved imputed datasets: {TRAIN_IMPUTED_PATH}, {TEST_IMPUTED_PATH}")
+    print(f"Wrote incomplete Part A audit report: {REPORT_PATH}")
 
 
 if __name__ == "__main__":

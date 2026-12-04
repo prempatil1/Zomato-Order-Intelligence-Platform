@@ -19,6 +19,11 @@ MISSING_VALUE_COLUMNS: Sequence[str] = (
     "rider_load",
     "weather",
 )
+NUMERIC_IMPUTATION_COLUMNS: Sequence[str] = (
+    "distance_km",
+    "prep_time_min",
+    "rider_load",
+)
 EXPECTED_CITIES = {"Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune"}
 ORDER_TS_START = pd.Timestamp("2026-01-01 00:00")
 ORDER_TS_END = pd.Timestamp("2026-04-30 23:59")
@@ -138,3 +143,134 @@ def validate_clean_orders(df: pd.DataFrame) -> None:
     assert is_numeric_dtype(df["order_value_inr"]), (
         "Cleaned order_value_inr must be numeric."
     )
+
+
+def flag_outliers(
+    train: pd.DataFrame, test: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, float | int]]:
+    """Add a training-derived IQR outlier flag to train and test orders.
+
+    Q1, Q3 and the IQR fences are learned from the training ``order_value_inr``
+    values only. The resulting ``is_value_outlier`` column is an integer binary
+    flag; it never removes rows or changes an order's basket value.
+
+    Args:
+        train: Training orders before outlier flagging.
+        test: Held-out test orders before outlier flagging.
+
+    Returns:
+        Flagged copies of training and test data plus the training-derived
+        quartiles, fences, per-subset flag counts and missing-cell counts needed
+        for the Part A audit report.
+    """
+
+    flagged_train = train.copy(deep=True)
+    flagged_test = test.copy(deep=True)
+
+    q1 = float(flagged_train["order_value_inr"].quantile(0.25))
+    q3 = float(flagged_train["order_value_inr"].quantile(0.75))
+    iqr = q3 - q1
+    lower_fence = q1 - 1.5 * iqr
+    upper_fence = q3 + 1.5 * iqr
+
+    for orders in (flagged_train, flagged_test):
+        is_outlier = orders["order_value_inr"].lt(lower_fence) | orders[
+            "order_value_inr"
+        ].gt(upper_fence)
+        orders["is_value_outlier"] = is_outlier.fillna(False).astype(int)
+
+    audit_info: dict[str, float | int] = {
+        "q1": q1,
+        "q3": q3,
+        "iqr": iqr,
+        "lower_fence": lower_fence,
+        "upper_fence": upper_fence,
+        "train_outlier_count": int(flagged_train["is_value_outlier"].sum()),
+        "test_outlier_count": int(flagged_test["is_value_outlier"].sum()),
+        "train_missing_cells": _missing_cell_count(flagged_train),
+        "test_missing_cells": _missing_cell_count(flagged_test),
+    }
+    return flagged_train, flagged_test, audit_info
+
+
+def _assert_imputation_preserves_existing_values(
+    original: pd.DataFrame, imputed: pd.DataFrame, subset_name: str
+) -> None:
+    """Assert that only cells originally missing were changed by imputation."""
+
+    assert len(imputed) == len(original), (
+        f"Imputation changed the {subset_name} row count."
+    )
+    assert imputed["order_id"].equals(original["order_id"]), (
+        f"Imputation changed or reordered {subset_name} order IDs."
+    )
+    for target_column in ("delivery_time_min", "cancelled"):
+        assert imputed[target_column].equals(original[target_column]), (
+            f"Imputation changed {subset_name} target column {target_column}."
+        )
+    assert imputed["is_value_outlier"].equals(original["is_value_outlier"]), (
+        f"Imputation changed {subset_name} outlier flags."
+    )
+
+    for column in original.columns:
+        originally_present = original[column].notna()
+        assert imputed.loc[originally_present, column].equals(
+            original.loc[originally_present, column]
+        ), f"Imputation changed non-missing {subset_name} values in {column}."
+
+
+def impute_train_test(
+    train: pd.DataFrame, test: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, float | int | str]]:
+    """Impute missing values with statistics learned from training data only.
+
+    Numeric medians for ``distance_km``, ``prep_time_min`` and ``rider_load``,
+    plus the modal ``weather`` value, are calculated from ``train`` and applied
+    unchanged to both returned copies. Assertions protect row identity, targets,
+    outlier flags and every originally non-missing value.
+
+    Args:
+        train: Flagged training orders.
+        test: Flagged held-out test orders.
+
+    Returns:
+        Imputed copies of training and test data and an audit dictionary holding
+        training-derived imputation values and before/after missing-cell totals.
+    """
+
+    imputed_train = train.copy(deep=True)
+    imputed_test = test.copy(deep=True)
+
+    numeric_medians = train.loc[:, list(NUMERIC_IMPUTATION_COLUMNS)].median()
+    weather_modes = train["weather"].mode(dropna=True)
+    assert not weather_modes.empty, "Training weather has no non-missing mode to impute."
+    weather_mode = str(weather_modes.iloc[0])
+
+    train_missing_before = _missing_cell_count(imputed_train)
+    test_missing_before = _missing_cell_count(imputed_test)
+    for column in NUMERIC_IMPUTATION_COLUMNS:
+        imputed_train[column] = imputed_train[column].fillna(numeric_medians[column])
+        imputed_test[column] = imputed_test[column].fillna(numeric_medians[column])
+    imputed_train["weather"] = imputed_train["weather"].fillna(weather_mode)
+    imputed_test["weather"] = imputed_test["weather"].fillna(weather_mode)
+
+    assert not imputed_train.isna().any().any(), (
+        "Training data still contains missing values after imputation."
+    )
+    assert not imputed_test.isna().any().any(), (
+        "Test data still contains missing values after imputation."
+    )
+    _assert_imputation_preserves_existing_values(train, imputed_train, "training")
+    _assert_imputation_preserves_existing_values(test, imputed_test, "test")
+
+    audit_info: dict[str, float | int | str] = {
+        "distance_km_median": float(numeric_medians["distance_km"]),
+        "prep_time_min_median": float(numeric_medians["prep_time_min"]),
+        "rider_load_median": float(numeric_medians["rider_load"]),
+        "weather_mode": weather_mode,
+        "train_missing_cells_before": train_missing_before,
+        "test_missing_cells_before": test_missing_before,
+        "train_missing_cells_after": _missing_cell_count(imputed_train),
+        "test_missing_cells_after": _missing_cell_count(imputed_test),
+    }
+    return imputed_train, imputed_test, audit_info
