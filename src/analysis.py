@@ -14,6 +14,27 @@ import pandas as pd
 
 CITY_ORDER = ("Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune")
 WEATHER_ORDER = ("clear", "rain", "heavy_rain")
+EDA_NUMERIC_FEATURES = (
+    "items",
+    "order_value_inr",
+    "distance_km",
+    "prep_time_min",
+    "rider_load",
+    "promo_used",
+)
+EDA_EXCLUDED_COLUMNS = {
+    "delivery_time_min": "ETA target being analysed; a target cannot be its own feature.",
+    "order_id": "Identifier, not an operational measurement.",
+    "customer_id": "Identifier, not an operational measurement.",
+    "restaurant_id": "Identifier, not an operational measurement.",
+    "order_ts": "Timestamp text/datetime; excluded from the numeric Pearson ranking.",
+    "city": "Categorical city label; excluded from the numeric Pearson ranking.",
+    "weather": "Categorical weather label; excluded from the numeric Pearson ranking.",
+    "payment_mode": "Categorical payment label; excluded from the numeric Pearson ranking.",
+    "cancelled": "Post-order outcome label and a target in later classification.",
+    "refund_issued": "Recorded after the order outcome; explicitly post-outcome and leaky.",
+    "is_value_outlier": "Training-derived diagnostic flag, not an original order feature.",
+}
 
 
 @dataclass(frozen=True)
@@ -27,6 +48,17 @@ class PartAAnalysisResults:
     numpy_city_over_60: pd.DataFrame
     numpy_city_weather_matrix: pd.DataFrame
     agreement: dict[str, float]
+
+
+@dataclass(frozen=True)
+class EDAResults:
+    """Training-only numerical EDA and raw-data quality audit evidence."""
+
+    skewness: pd.DataFrame
+    top_correlations: pd.DataFrame
+    correlation_scope: pd.DataFrame
+    data_quality: pd.DataFrame
+    timeliness_reference_date: pd.Timestamp
 
 
 def merge_training_orders(
@@ -258,4 +290,194 @@ def run_training_analysis(
         numpy_city_over_60=numpy_city_over_60,
         numpy_city_weather_matrix=numpy_city_weather_matrix,
         agreement=agreement,
+    )
+
+
+def calculate_log_skewness(train: pd.DataFrame) -> pd.DataFrame:
+    """Calculate original and natural-log skewness for the two required fields.
+
+    The natural logarithm is evaluated on a temporary Series only. It does not
+    alter the source training DataFrame or any saved CSV file.
+    """
+
+    records: list[dict[str, float | str]] = []
+    for column in ("delivery_time_min", "order_value_inr"):
+        values = train[column]
+        assert values.gt(0).all(), (
+            f"{column} must be strictly positive before applying np.log."
+        )
+        records.append(
+            {
+                "feature": column,
+                "original_skewness": float(values.skew()),
+                "natural_log_skewness": float(pd.Series(np.log(values)).skew()),
+            }
+        )
+    return pd.DataFrame(records)
+
+
+def calculate_eta_correlations(train: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Rank eligible training-only Pearson correlations with delivery time.
+
+    Ranking uses absolute correlation to identify strength, while the reported
+    coefficient preserves its sign. Identifiers, targets, post-outcome fields and
+    the derived outlier flag are documented but excluded from the feature ranking.
+    """
+
+    eligible_features = list(EDA_NUMERIC_FEATURES)
+    missing_features = set(eligible_features).difference(train.columns)
+    assert not missing_features, f"Training data is missing EDA columns: {missing_features}."
+    assert train.loc[:, eligible_features].notna().all().all(), (
+        "EDA correlation features must be imputed before correlation analysis."
+    )
+
+    coefficients = train.loc[:, eligible_features].corrwith(
+        train["delivery_time_min"], method="pearson"
+    )
+    assert coefficients.notna().all(), "Pearson correlation calculation returned missing values."
+    correlations = (
+        coefficients.rename("pearson_correlation")
+        .rename_axis("feature")
+        .reset_index()
+        .assign(absolute_correlation=lambda frame: frame["pearson_correlation"].abs())
+        .sort_values("absolute_correlation", ascending=False, kind="stable")
+        .reset_index(drop=True)
+    )
+    top_correlations = correlations.head(3).copy()
+
+    considered_scope = pd.DataFrame(
+        {
+            "column": eligible_features,
+            "status": "considered",
+            "rationale": "Numeric order-time candidate evaluated descriptively.",
+        }
+    )
+    excluded_scope = pd.DataFrame(
+        [
+            {"column": column, "status": "excluded", "rationale": rationale}
+            for column, rationale in EDA_EXCLUDED_COLUMNS.items()
+        ]
+    )
+    correlation_scope = pd.concat([considered_scope, excluded_scope], ignore_index=True)
+    return top_correlations, correlation_scope
+
+
+def _parse_raw_order_timestamps(raw_orders: pd.DataFrame) -> pd.Series:
+    """Parse the two official raw timestamp formats without mixed-format guessing."""
+
+    timestamp_text = raw_orders["order_ts"].astype("string").str.strip()
+    year_first = timestamp_text.str.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", na=False)
+    day_first = timestamp_text.str.match(r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$", na=False)
+    assert (year_first | day_first).all(), (
+        "Raw order_ts contains a timestamp outside both expected formats."
+    )
+    parsed = pd.Series(pd.NaT, index=raw_orders.index, dtype="datetime64[ns]")
+    parsed.loc[year_first] = pd.to_datetime(
+        timestamp_text.loc[year_first], format="%Y-%m-%d %H:%M", errors="raise"
+    )
+    parsed.loc[day_first] = pd.to_datetime(
+        timestamp_text.loc[day_first], format="%d/%m/%Y %H:%M", errors="raise"
+    )
+    return parsed
+
+
+def assess_data_quality(
+    raw_orders: pd.DataFrame, reference_date: pd.Timestamp
+) -> pd.DataFrame:
+    """Measure the four required quality dimensions without hardcoded counts.
+
+    The assessment removes exact duplicate copies before counting accuracy,
+    completeness and consistency defects. This makes each affected-row count
+    reflect the unique record that the relevant later cleaning step receives and
+    avoids counting the same duplicate data defect twice.
+    """
+
+    unique_raw = raw_orders.drop_duplicates(keep="first").copy()
+
+    accuracy_mask = unique_raw["items"].eq(0) | (
+        unique_raw["distance_km"].notna() & unique_raw["distance_km"].lt(0)
+    )
+
+    weather_text = unique_raw["weather"].astype("string").str.strip()
+    completeness_mask = (
+        unique_raw[["distance_km", "prep_time_min", "rider_load"]].isna().any(axis=1)
+        | unique_raw["weather"].isna()
+        | weather_text.eq("NA")
+    )
+
+    timestamp_text = unique_raw["order_ts"].astype("string").str.strip()
+    day_first_dates = timestamp_text.str.match(r"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}$", na=False)
+    standardized_city = (
+        unique_raw["city"]
+        .astype("string")
+        .str.strip()
+        .str.title()
+        .replace({"Bangalore": "Bengaluru"})
+    )
+    city_variants = unique_raw["city"].astype("string").ne(standardized_city)
+    order_value_text = unique_raw["order_value_inr"].astype("string").str.strip()
+    formatted_currency = order_value_text.str.contains(r"^INR\s|,", regex=True, na=False)
+    consistency_mask = day_first_dates | city_variants | formatted_currency
+
+    parsed_timestamps = _parse_raw_order_timestamps(unique_raw)
+    official_start = pd.Timestamp("2026-01-01 00:00")
+    official_end = pd.Timestamp("2026-04-30 23:59")
+    outside_window = ~parsed_timestamps.between(official_start, official_end, inclusive="both")
+    future_timestamp = parsed_timestamps.gt(reference_date)
+    timeliness_mask = outside_window | future_timestamp
+
+    return pd.DataFrame(
+        [
+            {
+                "dimension": "Accuracy",
+                "concrete_defect": "Zero-item orders or negative order distances.",
+                "affected_rows": int(accuracy_mask.sum()),
+                "relevant_cleaning_step": "Step 4: remove impossible values.",
+                "remaining_limitations": "Valid extreme baskets are intentionally retained for Part C anomaly analysis.",
+            },
+            {
+                "dimension": "Completeness",
+                "concrete_defect": "Missing numeric operational values or weather recorded as text NA.",
+                "affected_rows": int(completeness_mask.sum()),
+                "relevant_cleaning_step": "Step 2 converts text NA to missing; Task 4 training-only imputation fills remaining missing values after the split.",
+                "remaining_limitations": "Cleaning step 2 standardises missingness; it does not fill missing values.",
+            },
+            {
+                "dimension": "Consistency",
+                "concrete_defect": "Two timestamp formats, city spelling/case/space variants, or INR/comma value text.",
+                "affected_rows": int(consistency_mask.sum()),
+                "relevant_cleaning_step": "Step 2 standardises city text; Step 3 parses timestamps and converts currency text.",
+                "remaining_limitations": "The cleaned fields are standardised; future source variants still need validation.",
+            },
+            {
+                "dimension": "Timeliness",
+                "concrete_defect": "Timestamp outside the official window or later than the reference date.",
+                "affected_rows": int(timeliness_mask.sum()),
+                "relevant_cleaning_step": "Task 3 validation asserts the official timestamp window; no correction is applied.",
+                "remaining_limitations": f"Reference date checked: {reference_date.strftime('%Y-%m-%d')}; no violation is expected when the count is zero.",
+            },
+        ]
+    )
+
+
+def run_training_eda(
+    train: pd.DataFrame, raw_orders: pd.DataFrame, reference_date: pd.Timestamp
+) -> EDAResults:
+    """Run Task 7 while isolating training EDA from raw-data quality measurement."""
+
+    skewness = calculate_log_skewness(train)
+    top_correlations, correlation_scope = calculate_eta_correlations(train)
+    data_quality = assess_data_quality(raw_orders, reference_date)
+    assert list(data_quality["dimension"]) == [
+        "Accuracy",
+        "Completeness",
+        "Consistency",
+        "Timeliness",
+    ], "Data-quality report must contain exactly the four required dimensions."
+    return EDAResults(
+        skewness=skewness,
+        top_correlations=top_correlations,
+        correlation_scope=correlation_scope,
+        data_quality=data_quality,
+        timeliness_reference_date=reference_date,
     )

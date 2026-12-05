@@ -1,4 +1,4 @@
-"""Run Part A Tasks 2–4 and write the current incomplete audit report.
+"""Run Part A Tasks 2–7 and write the current incomplete audit report.
 
 Run from the repository root with:
     python -m scripts.partA_clean_and_audit
@@ -11,7 +11,12 @@ from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
-from src.analysis import PartAAnalysisResults, run_training_analysis
+from src.analysis import (
+    EDAResults,
+    PartAAnalysisResults,
+    run_training_analysis,
+    run_training_eda,
+)
 from src.cleaning import (
     clean_orders,
     flag_outliers,
@@ -160,8 +165,9 @@ def write_part_a_report(
     outlier_info: dict[str, float | int],
     imputation_info: dict[str, float | int | str],
     analysis_results: PartAAnalysisResults,
+    eda_results: EDAResults,
 ) -> None:
-    """Write Task 4 evidence while marking later Part A work as pending."""
+    """Write Tasks 2-7 evidence while marking Task 8 as pending."""
 
     iqr_statistics = pd.DataFrame(
         [
@@ -245,8 +251,8 @@ def write_part_a_report(
         [
             "# Part A — Data Cleaning and Initial Audit",
             "",
-            "> **Status: incomplete.** This report covers cleaning steps 1–4, validation, preprocessing, merging, Pandas aggregation and NumPy vectorisation.",
-            "> Tasks 7–8 (EDA and hypothesis tests) remain pending.",
+            "> **Status: incomplete.** This report covers cleaning, validation, preprocessing, merging, aggregation, NumPy vectorisation and Task 7 exploratory analysis.",
+            "> Task 8 (hypothesis tests) remains pending.",
             "",
             "## Cleaning audit (actual computed results)",
             "",
@@ -316,9 +322,37 @@ def write_part_a_report(
             "",
             numerical_agreement.to_markdown(index=False),
             "",
+            "## Exploratory data analysis methodology",
+            "",
+            "Skewness and Pearson correlations below use only the imputed training dataset. Natural logs are calculated in temporary Series and do not overwrite stored columns. The data-quality table separately audits raw/intermediate defects with de-duplicated rows so its affected-row counts are not training EDA statistics.",
+            "",
+            "## Skewness and natural-log transformation",
+            "",
+            "Skewness is reported as computed. This automated report does not claim that a log transformation improves skewness unless a later student interpretation is supported by these values.",
+            "",
+            eda_results.skewness.to_markdown(index=False),
+            "",
+            "## Strongest Pearson correlations with delivery time",
+            "",
+            "Features are ranked by absolute coefficient, while `pearson_correlation` retains its signed direction. Correlation is descriptive: it neither proves causation nor establishes model suitability.",
+            "",
+            eda_results.top_correlations.to_markdown(index=False),
+            "",
+            "## Correlation columns considered and excluded",
+            "",
+            "Post-outcome fields, targets, identifiers and derived diagnostic fields are excluded from the correlation ranking. In particular, `refund_issued` is post-outcome and leaky for predictive modelling.",
+            "",
+            eda_results.correlation_scope.to_markdown(index=False),
+            "",
+            "## Data-quality assessment",
+            "",
+            f"Timeliness uses the official 2026-01-01 through 2026-04-30 23:59 window and reference date `{eda_results.timeliness_reference_date.strftime('%Y-%m-%d')}` for the future-timestamp check.",
+            "",
+            eda_results.data_quality.to_markdown(index=False),
+            "",
             "## Validation",
             "",
-            "All required post-cleaning, Task 4, merge, aggregation, NumPy shape/denominator and numerical-agreement assertions passed for this run.",
+            "All required post-cleaning, preprocessing, merge, aggregation, NumPy, Task 7 positivity and data-quality-dimension assertions passed for this run.",
             "",
         ]
     )
@@ -326,7 +360,7 @@ def write_part_a_report(
 
 
 def main() -> None:
-    """Load raw orders, clean/validate them, print results and write the report."""
+    """Run Part A Tasks 2-7, print evidence and write the incomplete report."""
 
     raw_orders = pd.read_csv("data/orders.csv", keep_default_na=False, na_values=[""])
     cleaned_orders, audit_records = clean_orders(raw_orders)
@@ -350,6 +384,11 @@ def main() -> None:
     restaurants = pd.read_csv("data/restaurants.csv")
     customers = pd.read_csv("data/customers.csv")
     analysis_results = run_training_analysis(analysis_train, restaurants, customers)
+    eda_results = run_training_eda(
+        analysis_train,
+        raw_orders,
+        reference_date=pd.Timestamp("2026-12-05"),
+    )
 
     processing_audit = build_processing_audit(
         cleaning_audit,
@@ -385,6 +424,12 @@ def main() -> None:
     print(analysis_results.numpy_city_weather_matrix.to_string())
     print("\nPandas/NumPy maximum absolute differences:")
     print(pd.DataFrame([analysis_results.agreement]).to_string(index=False))
+    print("\nTraining-only skewness results:")
+    print(eda_results.skewness.to_string(index=False))
+    print("\nStrongest training-only Pearson correlations with delivery time:")
+    print(eda_results.top_correlations.to_string(index=False))
+    print("\nRaw/intermediate data-quality assessment:")
+    print(eda_results.data_quality.to_string(index=False))
 
     write_part_a_report(
         cleaning_audit,
@@ -394,6 +439,7 @@ def main() -> None:
         outlier_info,
         imputation_info,
         analysis_results,
+        eda_results,
     )
     print(f"\nSaved flagged datasets: {TRAIN_PATH}, {TEST_PATH}")
     print(f"Saved imputed datasets: {TRAIN_IMPUTED_PATH}, {TEST_IMPUTED_PATH}")

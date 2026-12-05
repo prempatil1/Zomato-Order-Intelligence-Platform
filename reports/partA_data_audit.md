@@ -1,7 +1,7 @@
 # Part A — Data Cleaning and Initial Audit
 
-> **Status: incomplete.** This report covers cleaning steps 1–4, validation, preprocessing, merging, Pandas aggregation and NumPy vectorisation.
-> Tasks 7–8 (EDA and hypothesis tests) remain pending.
+> **Status: incomplete.** This report covers cleaning, validation, preprocessing, merging, aggregation, NumPy vectorisation and Task 7 exploratory analysis.
+> Task 8 (hypothesis tests) remains pending.
 
 ## Cleaning audit (actual computed results)
 
@@ -149,6 +149,64 @@ Both comparisons use `atol=1e-6` and `rtol=0`.
 | Per-city percentage above 60 minutes      |                   0           |
 | City-by-weather mean delivery-time matrix |                   1.42109e-14 |
 
+## Exploratory data analysis methodology
+
+Skewness and Pearson correlations below use only the imputed training dataset. Natural logs are calculated in temporary Series and do not overwrite stored columns. The data-quality table separately audits raw/intermediate defects with de-duplicated rows so its affected-row counts are not training EDA statistics.
+
+## Skewness and natural-log transformation
+
+Skewness is reported as computed. This automated report does not claim that a log transformation improves skewness unless a later student interpretation is supported by these values.
+
+| feature           |   original_skewness |   natural_log_skewness |
+|:------------------|--------------------:|-----------------------:|
+| delivery_time_min |             0.71726 |             -0.0892038 |
+| order_value_inr   |            10.5778  |              0.667194  |
+
+## Strongest Pearson correlations with delivery time
+
+Features are ranked by absolute coefficient, while `pearson_correlation` retains its signed direction. Correlation is descriptive: it neither proves causation nor establishes model suitability.
+
+| feature       |   pearson_correlation |   absolute_correlation |
+|:--------------|----------------------:|-----------------------:|
+| distance_km   |              0.782005 |               0.782005 |
+| prep_time_min |              0.370282 |               0.370282 |
+| rider_load    |              0.19145  |               0.19145  |
+
+## Correlation columns considered and excluded
+
+Post-outcome fields, targets, identifiers and derived diagnostic fields are excluded from the correlation ranking. In particular, `refund_issued` is post-outcome and leaky for predictive modelling.
+
+| column            | status     | rationale                                                             |
+|:------------------|:-----------|:----------------------------------------------------------------------|
+| items             | considered | Numeric order-time candidate evaluated descriptively.                 |
+| order_value_inr   | considered | Numeric order-time candidate evaluated descriptively.                 |
+| distance_km       | considered | Numeric order-time candidate evaluated descriptively.                 |
+| prep_time_min     | considered | Numeric order-time candidate evaluated descriptively.                 |
+| rider_load        | considered | Numeric order-time candidate evaluated descriptively.                 |
+| promo_used        | considered | Numeric order-time candidate evaluated descriptively.                 |
+| delivery_time_min | excluded   | ETA target being analysed; a target cannot be its own feature.        |
+| order_id          | excluded   | Identifier, not an operational measurement.                           |
+| customer_id       | excluded   | Identifier, not an operational measurement.                           |
+| restaurant_id     | excluded   | Identifier, not an operational measurement.                           |
+| order_ts          | excluded   | Timestamp text/datetime; excluded from the numeric Pearson ranking.   |
+| city              | excluded   | Categorical city label; excluded from the numeric Pearson ranking.    |
+| weather           | excluded   | Categorical weather label; excluded from the numeric Pearson ranking. |
+| payment_mode      | excluded   | Categorical payment label; excluded from the numeric Pearson ranking. |
+| cancelled         | excluded   | Post-order outcome label and a target in later classification.        |
+| refund_issued     | excluded   | Recorded after the order outcome; explicitly post-outcome and leaky.  |
+| is_value_outlier  | excluded   | Training-derived diagnostic flag, not an original order feature.      |
+
+## Data-quality assessment
+
+Timeliness uses the official 2026-01-01 through 2026-04-30 23:59 window and reference date `2026-12-05` for the future-timestamp check.
+
+| dimension    | concrete_defect                                                                    |   affected_rows | relevant_cleaning_step                                                                                              | remaining_limitations                                                                |
+|:-------------|:-----------------------------------------------------------------------------------|----------------:|:--------------------------------------------------------------------------------------------------------------------|:-------------------------------------------------------------------------------------|
+| Accuracy     | Zero-item orders or negative order distances.                                      |              40 | Step 4: remove impossible values.                                                                                   | Valid extreme baskets are intentionally retained for Part C anomaly analysis.        |
+| Completeness | Missing numeric operational values or weather recorded as text NA.                 |            1382 | Step 2 converts text NA to missing; Task 4 training-only imputation fills remaining missing values after the split. | Cleaning step 2 standardises missingness; it does not fill missing values.           |
+| Consistency  | Two timestamp formats, city spelling/case/space variants, or INR/comma value text. |            4408 | Step 2 standardises city text; Step 3 parses timestamps and converts currency text.                                 | The cleaned fields are standardised; future source variants still need validation.   |
+| Timeliness   | Timestamp outside the official window or later than the reference date.            |               0 | Task 3 validation asserts the official timestamp window; no correction is applied.                                  | Reference date checked: 2026-12-05; no violation is expected when the count is zero. |
+
 ## Validation
 
-All required post-cleaning, Task 4, merge, aggregation, NumPy shape/denominator and numerical-agreement assertions passed for this run.
+All required post-cleaning, preprocessing, merge, aggregation, NumPy, Task 7 positivity and data-quality-dimension assertions passed for this run.
