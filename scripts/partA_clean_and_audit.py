@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
+from src.analysis import PartAAnalysisResults, run_training_analysis
 from src.cleaning import (
     clean_orders,
     flag_outliers,
@@ -119,7 +120,7 @@ def build_processing_audit(
     """Append split-specific outlier and imputation evidence to cleaning records."""
 
     audit = cleaning_audit.copy()
-    audit.insert(1, "subset", "All cleaned orders")
+    audit.insert(1, "subset", "All orders (pre-split)")
     later_records = pd.DataFrame(
         [
             {
@@ -158,6 +159,7 @@ def write_part_a_report(
     split_summary: pd.DataFrame,
     outlier_info: dict[str, float | int],
     imputation_info: dict[str, float | int | str],
+    analysis_results: PartAAnalysisResults,
 ) -> None:
     """Write Task 4 evidence while marking later Part A work as pending."""
 
@@ -221,13 +223,30 @@ def write_part_a_report(
             },
         ]
     )
+    merge_verification = pd.DataFrame([analysis_results.merge_verification])
+    numerical_agreement = pd.DataFrame(
+        [
+            {
+                "comparison": "Per-city percentage above 60 minutes",
+                "maximum_absolute_difference": analysis_results.agreement[
+                    "per_city_percentage_max_abs_difference"
+                ],
+            },
+            {
+                "comparison": "City-by-weather mean delivery-time matrix",
+                "maximum_absolute_difference": analysis_results.agreement[
+                    "city_weather_matrix_max_abs_difference"
+                ],
+            },
+        ]
+    )
 
     report = "\n".join(
         [
             "# Part A — Data Cleaning and Initial Audit",
             "",
-            "> **Status: incomplete.** This report covers cleaning steps 1–4, validation, the stratified split, IQR outlier flags and training-only imputation.",
-            "> Tasks 5–8 (merges, NumPy analysis, EDA and hypothesis tests) remain pending.",
+            "> **Status: incomplete.** This report covers cleaning steps 1–4, validation, preprocessing, merging, Pandas aggregation and NumPy vectorisation.",
+            "> Tasks 7–8 (EDA and hypothesis tests) remain pending.",
             "",
             "## Cleaning audit (actual computed results)",
             "",
@@ -267,9 +286,39 @@ def write_part_a_report(
             "",
             missing_value_counts.to_markdown(index=False),
             "",
+            "## Merge verification",
+            "",
+            "Both joins are left joins with `validate=\"many_to_one\"`. The customer city is excluded before its join so the order city remains the analysis city.",
+            "",
+            merge_verification.to_markdown(index=False),
+            "",
+            "## Pandas city-and-weather aggregation",
+            "",
+            "`cancellation_rate` is a proportion between 0 and 1, not a percentage.",
+            "",
+            analysis_results.pandas_city_weather_summary.to_markdown(index=False),
+            "",
+            "## Pandas percentage of deliveries above 60 minutes",
+            "",
+            "`delivery_above_60_percentage` is a percentage: orders strictly above 60 minutes divided by total orders in that city, multiplied by 100.",
+            "",
+            analysis_results.pandas_city_over_60.to_markdown(index=False),
+            "",
+            "## NumPy vectorised results",
+            "",
+            analysis_results.numpy_city_over_60.to_markdown(index=False),
+            "",
+            analysis_results.numpy_city_weather_matrix.to_markdown(index=True),
+            "",
+            "## Pandas and NumPy numerical agreement",
+            "",
+            "Both comparisons use `atol=1e-6` and `rtol=0`.",
+            "",
+            numerical_agreement.to_markdown(index=False),
+            "",
             "## Validation",
             "",
-            "All required post-cleaning plain-assert checks and Task 4 split/imputation assertions passed for this run.",
+            "All required post-cleaning, Task 4, merge, aggregation, NumPy shape/denominator and numerical-agreement assertions passed for this run.",
             "",
         ]
     )
@@ -296,6 +345,12 @@ def main() -> None:
     imputed_train.to_csv(TRAIN_IMPUTED_PATH, index=False)
     imputed_test.to_csv(TEST_IMPUTED_PATH, index=False)
 
+    # Task 5/6 intentionally reloads only the persisted imputed training dataset.
+    analysis_train = pd.read_csv(TRAIN_IMPUTED_PATH)
+    restaurants = pd.read_csv("data/restaurants.csv")
+    customers = pd.read_csv("data/customers.csv")
+    analysis_results = run_training_analysis(analysis_train, restaurants, customers)
+
     processing_audit = build_processing_audit(
         cleaning_audit,
         flagged_train,
@@ -318,6 +373,18 @@ def main() -> None:
     print(pd.DataFrame([outlier_info]).to_string(index=False))
     print("\nTraining-only imputation values:")
     print(pd.DataFrame([imputation_info]).to_string(index=False))
+    print("\nMerge verification:")
+    print(pd.DataFrame([analysis_results.merge_verification]).to_string(index=False))
+    print("\nPandas city-and-weather aggregation:")
+    print(analysis_results.pandas_city_weather_summary.to_string(index=False))
+    print("\nPandas per-city delivery percentage above 60 minutes:")
+    print(analysis_results.pandas_city_over_60.to_string(index=False))
+    print("\nNumPy per-city delivery percentage above 60 minutes:")
+    print(analysis_results.numpy_city_over_60.to_string(index=False))
+    print("\nNumPy city-by-weather mean delivery-time matrix:")
+    print(analysis_results.numpy_city_weather_matrix.to_string())
+    print("\nPandas/NumPy maximum absolute differences:")
+    print(pd.DataFrame([analysis_results.agreement]).to_string(index=False))
 
     write_part_a_report(
         cleaning_audit,
@@ -326,6 +393,7 @@ def main() -> None:
         split_summary,
         outlier_info,
         imputation_info,
+        analysis_results,
     )
     print(f"\nSaved flagged datasets: {TRAIN_PATH}, {TEST_PATH}")
     print(f"Saved imputed datasets: {TRAIN_IMPUTED_PATH}, {TEST_IMPUTED_PATH}")
