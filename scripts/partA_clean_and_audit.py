@@ -1,4 +1,4 @@
-"""Run Part A Tasks 2–7 and write the current incomplete audit report.
+"""Run Part A Tasks 2–8 and write reproducible audit reports.
 
 Run from the repository root with:
     python -m scripts.partA_clean_and_audit
@@ -23,6 +23,11 @@ from src.cleaning import (
     impute_train_test,
     validate_clean_orders,
 )
+from src.statistical_tests import (
+    StatisticalTestResults,
+    run_training_statistical_tests,
+    write_statistical_report,
+)
 
 
 REFERENCE_COUNTS = {
@@ -33,6 +38,7 @@ REFERENCE_COUNTS = {
     "After step 4: remove impossible values": {"row_count": 11_960, "missing_cells": 1_437},
 }
 REPORT_PATH = Path("reports/partA_data_audit.md")
+STATISTICAL_REPORT_PATH = Path("reports/partA_statistical_tests.md")
 TRAIN_PATH = Path("data/train.csv")
 TEST_PATH = Path("data/test.csv")
 TRAIN_IMPUTED_PATH = Path("data/train_imputed.csv")
@@ -166,8 +172,9 @@ def write_part_a_report(
     imputation_info: dict[str, float | int | str],
     analysis_results: PartAAnalysisResults,
     eda_results: EDAResults,
+    statistical_results: StatisticalTestResults,
 ) -> None:
-    """Write Tasks 2-7 evidence while marking Task 8 as pending."""
+    """Write the consolidated Tasks 2-8 audit while preserving prior evidence."""
 
     iqr_statistics = pd.DataFrame(
         [
@@ -246,13 +253,34 @@ def write_part_a_report(
             },
         ]
     )
+    hypothesis_summary = pd.DataFrame(
+        [
+            {
+                "analysis": "Clear versus rain delivery time",
+                "selected_test": statistical_results.weather_test["selected_test"],
+                "p_value": statistical_results.weather_test["p_value"],
+                "decision": statistical_results.weather_test["decision"],
+            },
+            {
+                "analysis": "Delivery time across five cities",
+                "selected_test": statistical_results.city_test["selected_test"],
+                "p_value": statistical_results.city_test["p_value"],
+                "decision": statistical_results.city_test["decision"],
+            },
+            {
+                "analysis": "Payment mode and cancellation",
+                "selected_test": statistical_results.chi_square_test["selected_test"],
+                "p_value": statistical_results.chi_square_test["p_value"],
+                "decision": statistical_results.chi_square_test["decision"],
+            },
+        ]
+    )
 
     report = "\n".join(
         [
             "# Part A — Data Cleaning and Initial Audit",
             "",
-            "> **Status: incomplete.** This report covers cleaning, validation, preprocessing, merging, aggregation, NumPy vectorisation and Task 7 exploratory analysis.",
-            "> Task 8 (hypothesis tests) remains pending.",
+            "> **Status: completed and locally verified.** This report covers cleaning, validation, preprocessing, merging, aggregation, NumPy vectorisation, exploratory analysis and statistical tests. Broader project and fresh-clone submission checks remain pending.",
             "",
             "## Cleaning audit (actual computed results)",
             "",
@@ -325,6 +353,7 @@ def write_part_a_report(
             "## Exploratory data analysis methodology",
             "",
             "Skewness and Pearson correlations below use only the imputed training dataset. Natural logs are calculated in temporary Series and do not overwrite stored columns. The data-quality table separately audits raw/intermediate defects with de-duplicated rows so its affected-row counts are not training EDA statistics.",
+            "This is a synthetic capstone dataset. Its descriptive and inferential results document the generated data only and must not be presented as evidence about real customers, restaurants or Zomato operations.",
             "",
             "## Skewness and natural-log transformation",
             "",
@@ -350,9 +379,15 @@ def write_part_a_report(
             "",
             eda_results.data_quality.to_markdown(index=False),
             "",
+            "## Task 8 statistical-test summary",
+            "",
+            "All Task 8 hypotheses, frequency tables, confidence interval, decisions and verification details are in the [statistical tests report](partA_statistical_tests.md). These tests use only `data/train_imputed.csv`; the held-out test set is not used.",
+            "",
+            hypothesis_summary.to_markdown(index=False),
+            "",
             "## Validation",
             "",
-            "All required post-cleaning, preprocessing, merge, aggregation, NumPy, Task 7 positivity and data-quality-dimension assertions passed for this run.",
+            "All required post-cleaning, preprocessing, merge, aggregation, NumPy, Task 7 positivity/data-quality and Task 8 statistical-test assertions passed for this run.",
             "",
         ]
     )
@@ -360,7 +395,7 @@ def write_part_a_report(
 
 
 def main() -> None:
-    """Run Part A Tasks 2-7, print evidence and write the incomplete report."""
+    """Run Part A Tasks 2-8, print actual evidence and write both audit reports."""
 
     raw_orders = pd.read_csv("data/orders.csv", keep_default_na=False, na_values=[""])
     cleaned_orders, audit_records = clean_orders(raw_orders)
@@ -389,6 +424,7 @@ def main() -> None:
         raw_orders,
         reference_date=pd.Timestamp("2026-12-05"),
     )
+    statistical_results = run_training_statistical_tests(analysis_train)
 
     processing_audit = build_processing_audit(
         cleaning_audit,
@@ -430,6 +466,28 @@ def main() -> None:
     print(eda_results.top_correlations.to_string(index=False))
     print("\nRaw/intermediate data-quality assessment:")
     print(eda_results.data_quality.to_string(index=False))
+    print("\nWeather normality results:")
+    print(statistical_results.normality_results.to_string(index=False))
+    print("\nWeather comparison descriptive statistics:")
+    print(statistical_results.weather_descriptive_statistics.to_string(index=False))
+    print("\nSelected weather comparison:")
+    print(pd.DataFrame([statistical_results.weather_test]).to_string(index=False))
+    print("\nCity comparison descriptive statistics:")
+    print(statistical_results.city_descriptive_statistics.to_string(index=False))
+    print("\nSelected city comparison:")
+    print(pd.DataFrame([statistical_results.city_test]).to_string(index=False))
+    print("\nPayment-mode/cancellation observed frequencies:")
+    print(statistical_results.observed_contingency.to_string())
+    print("\nPayment-mode/cancellation expected frequencies:")
+    print(statistical_results.expected_contingency.to_string())
+    print("\nChi-square test:")
+    print(pd.DataFrame([statistical_results.chi_square_test]).to_string(index=False))
+    print("\nMean delivery-time confidence interval:")
+    print(pd.DataFrame([statistical_results.confidence_interval]).to_string(index=False))
+    print("\nTask 8 verification:")
+    print(pd.DataFrame([statistical_results.verification]).to_string(index=False))
+
+    write_statistical_report(statistical_results, STATISTICAL_REPORT_PATH)
 
     write_part_a_report(
         cleaning_audit,
@@ -440,10 +498,12 @@ def main() -> None:
         imputation_info,
         analysis_results,
         eda_results,
+        statistical_results,
     )
     print(f"\nSaved flagged datasets: {TRAIN_PATH}, {TEST_PATH}")
     print(f"Saved imputed datasets: {TRAIN_IMPUTED_PATH}, {TEST_IMPUTED_PATH}")
-    print(f"Wrote incomplete Part A audit report: {REPORT_PATH}")
+    print(f"Wrote Part A audit report: {REPORT_PATH}")
+    print(f"Wrote Part A statistical-tests report: {STATISTICAL_REPORT_PATH}")
 
 
 if __name__ == "__main__":

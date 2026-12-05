@@ -36,13 +36,16 @@ Its objectives are to:
 
 All project data is synthetic and is generated deterministically by `data/generate_data.py` with its fixed seed of `2026`. The raw `orders.csv` file is deliberately dirty so that Part A can demonstrate cleaning and audit controls. It must not be treated as a cleaned modelling dataset.
 
-### Reproducing dataset generation
+### Reproducing Part A
 
-Run these commands from the repository root after activating or addressing the local virtual environment:
+Run these commands from the repository root. They create the Windows virtual environment, install the pinned dependencies, regenerate the deterministic source data and reproduce all four Part A processed CSV files and both reports.
 
 ```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe data/generate_data.py
+.\.venv\Scripts\python.exe data\generate_data.py
+.\.venv\Scripts\python.exe -m scripts.partA_clean_and_audit
 ```
 
 The generator needs NumPy and pandas and writes its outputs into `data/`. Do not modify the original generator: it is deterministic and forms the reproducible source of all project data.
@@ -98,6 +101,21 @@ The generator needs NumPy and pandas and writes its outputs into `data/`. Do not
 | `data/help_center.json` | 18 help-centre policy documents, each with `doc_id` and `text`, for Part D retrieval and grounded answers. |
 | `data/golden_set.json` | 16 policy questions with their expected document IDs for Part D retrieval evaluation. |
 
+## Part A — completed data foundation
+
+Part A is implemented and locally verified. It cleans and audits the deliberately dirty raw orders, validates the resulting records, creates the fixed stratified 80/20 split, learns outlier fences and imputation values from training data only, and records aggregation, exploratory-analysis and statistical-test evidence.
+
+The generated reports are [data cleaning and audit](reports/partA_data_audit.md) and [statistical hypothesis tests](reports/partA_statistical_tests.md). Running the Part A command above regenerates both reports and every processed CSV from the raw deterministic source data.
+
+| Processed file | Purpose |
+| --- | --- |
+| `data/train.csv` | The 9,568-order training partition after the training-derived outlier flag is added; operational missing values are intentionally retained. |
+| `data/test.csv` | The fixed 2,392-order held-out partition with the same outlier flag and retained missing values. |
+| `data/train_imputed.csv` | Training data with training-derived numeric medians and weather mode applied; used for Part A aggregation, EDA and statistical testing. |
+| `data/test_imputed.csv` | Held-out data imputed with values learned only from the training partition; retained as an audited Part A artefact. |
+
+Part B must start from the original unimputed `data/train.csv` and `data/test.csv` split files. Its preprocessing and imputation belong inside training and cross-validation pipelines so that no validation or test information can influence fitted transformations.
+
 ## Status
 
-**Under development.**
+**Part A complete and locally verified.** Parts B–E remain under development.

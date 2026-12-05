@@ -1,7 +1,6 @@
 # Part A — Data Cleaning and Initial Audit
 
-> **Status: incomplete.** This report covers cleaning, validation, preprocessing, merging, aggregation, NumPy vectorisation and Task 7 exploratory analysis.
-> Task 8 (hypothesis tests) remains pending.
+> **Status: completed and locally verified.** This report covers cleaning, validation, preprocessing, merging, aggregation, NumPy vectorisation, exploratory analysis and statistical tests. Broader project and fresh-clone submission checks remain pending.
 
 ## Cleaning audit (actual computed results)
 
@@ -152,6 +151,7 @@ Both comparisons use `atol=1e-6` and `rtol=0`.
 ## Exploratory data analysis methodology
 
 Skewness and Pearson correlations below use only the imputed training dataset. Natural logs are calculated in temporary Series and do not overwrite stored columns. The data-quality table separately audits raw/intermediate defects with de-duplicated rows so its affected-row counts are not training EDA statistics.
+This is a synthetic capstone dataset. Its descriptive and inferential results document the generated data only and must not be presented as evidence about real customers, restaurants or Zomato operations.
 
 ## Skewness and natural-log transformation
 
@@ -207,6 +207,16 @@ Timeliness uses the official 2026-01-01 through 2026-04-30 23:59 window and refe
 | Consistency  | Two timestamp formats, city spelling/case/space variants, or INR/comma value text. |            4408 | Step 2 standardises city text; Step 3 parses timestamps and converts currency text.                                 | The cleaned fields are standardised; future source variants still need validation.   |
 | Timeliness   | Timestamp outside the official window or later than the reference date.            |               0 | Task 3 validation asserts the official timestamp window; no correction is applied.                                  | Reference date checked: 2026-12-05; no violation is expected when the count is zero. |
 
+## Task 8 statistical-test summary
+
+All Task 8 hypotheses, frequency tables, confidence interval, decisions and verification details are in the [statistical tests report](partA_statistical_tests.md). These tests use only `data/train_imputed.csv`; the held-out test set is not used.
+
+| analysis                         | selected_test                   |     p_value | decision          |
+|:---------------------------------|:--------------------------------|------------:|:------------------|
+| Clear versus rain delivery time  | Two-sided Mann-Whitney U test   | 3.26992e-65 | Reject H0         |
+| Delivery time across five cities | Kruskal-Wallis test             | 0.558898    | Fail to reject H0 |
+| Payment mode and cancellation    | Chi-square test of independence | 2.91723e-39 | Reject H0         |
+
 ## Validation
 
-All required post-cleaning, preprocessing, merge, aggregation, NumPy, Task 7 positivity and data-quality-dimension assertions passed for this run.
+All required post-cleaning, preprocessing, merge, aggregation, NumPy, Task 7 positivity/data-quality and Task 8 statistical-test assertions passed for this run.
