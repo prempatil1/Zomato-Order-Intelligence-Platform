@@ -91,4 +91,68 @@ KNN predicts by averaging the ETAs of the k nearest training orders. Scaling num
 
 The lowest unrounded mean CV RMSE selects k = 13 (7.528172 minutes). Exact ties favour the smaller k. The selected KNN was refitted on the full training partition as a candidate.
 
-Tasks 4–8 are pending.
+## Task 4 — Regularisation
+
+Alpha controls the penalty on coefficient size. Ridge penalises squared weights (L2). Lasso penalises absolute weights (L1). ElasticNet mixes both penalties with a fixed L1 ratio of 0.5 so the search varies only the overall strength.
+
+Each family uses nine logarithmically spaced strengths from 0.0001 to 100. Every candidate uses the same five shuffled training folds (seed 42). Within each fold the complete pipeline fits preprocessing and regression on the training portion. The table gives validation RMSE in minutes for each fold, its arithmetic mean and the population standard deviation across folds.
+
+| model      |             alpha |       fold_1 |       fold_2 |       fold_3 |       fold_4 |       fold_5 |    mean_rmse |     std_rmse |
+|:-----------|------------------:|-------------:|-------------:|-------------:|-------------:|-------------:|-------------:|-------------:|
+| Ridge      |   0.0001          |  5.423073217 |  5.70976877  |  5.380227784 |  5.183938435 |  5.402305443 |  5.41986273  | 0.1682826668 |
+| Ridge      |   0.0005623413252 |  5.423072933 |  5.709768698 |  5.380227919 |  5.183938224 |  5.402305779 |  5.419862711 | 0.1682826867 |
+| Ridge      |   0.00316227766   |  5.423071335 |  5.709768295 |  5.380228677 |  5.183937041 |  5.402307669 |  5.419862603 | 0.1682827983 |
+| Ridge      |   0.0177827941    |  5.423062351 |  5.709766031 |  5.380232943 |  5.183930389 |  5.402318299 |  5.419862003 | 0.1682834262 |
+| Ridge      |   0.1             |  5.42301196  |  5.709753415 |  5.380257027 |  5.183893119 |  5.402378148 |  5.419858734 | 0.168286961  |
+| Ridge      |   0.5623413252    |  5.422732674 |  5.709686189 |  5.380395429 |  5.183687693 |  5.402716988 |  5.419843795 | 0.1683069603 |
+| Ridge      |   3.16227766      |  5.421287926 |  5.709422396 |  5.381265017 |  5.182660619 |  5.404692316 |  5.419865655 | 0.1684230377 |
+| Ridge      |  17.7827941       |  5.416626031 |  5.71103575  |  5.388625634 |  5.180399483 |  5.417643936 |  5.422866167 | 0.1691569842 |
+| Ridge      | 100               |  5.446278241 |  5.7662398   |  5.465386736 |  5.222819988 |  5.512298521 |  5.482604657 | 0.1734559077 |
+| Lasso      |   0.0001          |  5.422919873 |  5.709616073 |  5.380221815 |  5.183756154 |  5.402280886 |  5.41975896  | 0.1682813898 |
+| Lasso      |   0.0005623413252 |  5.422228397 |  5.708926147 |  5.380206735 |  5.182941379 |  5.402144342 |  5.4192894   | 0.1682735139 |
+| Lasso      |   0.00316227766   |  5.418973329 |  5.706253733 |  5.380114735 |  5.180038233 |  5.401617038 |  5.417399414 | 0.1681777964 |
+| Lasso      |   0.0177827941    |  5.410409121 |  5.704519615 |  5.383990598 |  5.175059243 |  5.403431871 |  5.41548209  | 0.1688244608 |
+| Lasso      |   0.1             |  5.426369953 |  5.742945417 |  5.442650443 |  5.207788733 |  5.483163502 |  5.46058361  | 0.1706666132 |
+| Lasso      |   0.5623413252    |  6.060133261 |  6.362453743 |  6.123102355 |  5.833339489 |  6.169044431 |  6.109614656 | 0.1711243972 |
+| Lasso      |   3.16227766      |  8.70554497  |  8.912888625 |  8.763676503 |  8.359401781 |  8.628673085 |  8.674036993 | 0.1828284975 |
+| Lasso      |  17.7827941       | 14.30930053  | 14.96053946  | 14.84427145  | 14.24409062  | 14.41729342  | 14.55509909  | 0.2912511457 |
+| Lasso      | 100               | 14.30930053  | 14.96053946  | 14.84427145  | 14.24409062  | 14.41729342  | 14.55509909  | 0.2912511457 |
+| ElasticNet |   0.0001          |  5.42276417  |  5.709635669 |  5.380338171 |  5.183676116 |  5.402572842 |  5.419797394 | 0.168298545  |
+| ElasticNet |   0.0005623413252 |  5.421417259 |  5.709095076 |  5.380901041 |  5.182555344 |  5.403839103 |  5.419561564 | 0.1683727284 |
+| ElasticNet |   0.00316227766   |  5.416369337 |  5.708433108 |  5.385400637 |  5.17909157  |  5.412072438 |  5.420273418 | 0.1688213847 |
+| ElasticNet |   0.0177827941    |  5.427651316 |  5.74193747  |  5.43626553  |  5.203230142 |  5.476686831 |  5.457154258 | 0.1716200562 |
+| ElasticNet |   0.1             |  5.665663026 |  6.023158338 |  5.766219767 |  5.472801441 |  5.808377765 |  5.747244067 | 0.1801112501 |
+| ElasticNet |   0.5623413252    |  6.605008752 |  6.991249662 |  6.865778233 |  6.437474943 |  6.764162985 |  6.732734915 | 0.1944276453 |
+| ElasticNet |   3.16227766      | 10.48410793  | 10.95314347  | 10.88809399  | 10.33359565  | 10.54731992  | 10.64125219  | 0.2393228682 |
+| ElasticNet |  17.7827941       | 14.12013283  | 14.76536817  | 14.64639453  | 14.04396988  | 14.22000473  | 14.35917403  | 0.2909816982 |
+| ElasticNet | 100               | 14.30930053  | 14.96053946  | 14.84427145  | 14.24409062  | 14.41729342  | 14.55509909  | 0.2912511457 |
+
+Each family is refitted on all training orders at its lowest unrounded mean RMSE. An exact tie favours the smaller alpha.
+
+| model      |           alpha |   mean_rmse |
+|:-----------|----------------:|------------:|
+| Lasso      | 0.0177827941    | 5.41548209  |
+| ElasticNet | 0.0005623413252 | 5.419561564 |
+| Ridge      | 0.5623413252    | 5.419843795 |
+
+Of 30 transformed features, the selected Lasso gives 13 exactly zero coefficients and 17 nonzero coefficients.
+
+| Zeroed feature | Interpretation |
+| --- | --- |
+| `numeric__items` | This numerical feature contributes zero to the selected linear prediction. |
+| `numeric__rating` | This numerical feature contributes zero to the selected linear prediction. |
+| `numeric__hour` | This numerical feature contributes zero to the selected linear prediction. |
+| `numeric__hour_sin` | This numerical feature contributes zero to the selected linear prediction. |
+| `numeric__restaurant_frequency` | This numerical feature contributes zero to the selected linear prediction. |
+| `categorical__city_Delhi` | For city, Delhi has the same coefficient contribution as the omitted category Bengaluru, holding other transformed features fixed. |
+| `categorical__city_Mumbai` | For city, Mumbai has the same coefficient contribution as the omitted category Bengaluru, holding other transformed features fixed. |
+| `categorical__city_Pune` | For city, Pune has the same coefficient contribution as the omitted category Bengaluru, holding other transformed features fixed. |
+| `categorical__payment_mode_cod` | For payment_mode, cod has the same coefficient contribution as the omitted category card, holding other transformed features fixed. |
+| `categorical__payment_mode_wallet` | For payment_mode, wallet has the same coefficient contribution as the omitted category card, holding other transformed features fixed. |
+| `categorical__cuisine_North Indian` | For cuisine, North Indian has the same coefficient contribution as the omitted category Biryani, holding other transformed features fixed. |
+| `categorical__cuisine_Pizza` | For cuisine, Pizza has the same coefficient contribution as the omitted category Biryani, holding other transformed features fixed. |
+| `categorical__distance_band_short` | For distance_band, short has the same coefficient contribution as the omitted category long, holding other transformed features fixed. |
+
+The L1 penalty has a corner at zero. A range of small improvements in data fit can be outweighed by the penalty for moving a weight away from zero, so the optimum can be exactly zero. The smooth L2 penalty has zero slope at zero and generally shrinks weights gradually.
+
+Tasks 5–8 are pending.

@@ -1,11 +1,14 @@
 """Run Part B Stage 1 from the repository root with python -m scripts.partB_eta."""
 
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
-from sklearn.linear_model import LinearRegression
+from sklearn.base import clone
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import ElasticNet, Lasso, LinearRegression, Ridge
 from sklearn.model_selection import KFold, cross_val_score
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
@@ -132,21 +135,18 @@ def verify_training_features(train: pd.DataFrame, freq_counts: dict) -> list[str
     return rows
 
 
-def eta_pipeline(counts: dict, estimator: LinearRegression | KNeighborsRegressor) -> Pipeline:
+def eta_pipeline(
+    counts: dict, estimator: LinearRegression | KNeighborsRegressor | Ridge | Lasso | ElasticNet
+) -> Pipeline:
     """Give each estimator a fresh copy of the Task 2 preprocessing steps."""
     pipeline = make_feature_pipeline(counts, "linear")
     pipeline.steps.append(("model", estimator))
     return pipeline
 
 
-def largest_coefficients(linear: Pipeline) -> pd.DataFrame:
-    """Pair fitted weights with transformed names and the encoder's reference levels."""
+def categorical_contrasts(linear: Pipeline) -> dict:
+    """Map fitted dummy names to their field, category and omitted reference."""
     preprocess = linear.named_steps["preprocess"]
-    names = preprocess.get_feature_names_out()
-    weights = linear.named_steps["model"].coef_
-    assert weights.shape == names.shape and np.isfinite(weights).all()
-    print(f"LinearRegression fitted: {len(weights)} coefficients for {len(names)} features.")
-
     encoder = preprocess.named_transformers_["categorical"].named_steps["encode"]
     # Encoder outputs follow field order, skipping the dropped level in each field.
     contrasts = {}
@@ -154,6 +154,16 @@ def largest_coefficients(linear: Pipeline) -> pd.DataFrame:
         for index, level in enumerate(levels):
             if index != dropped:
                 contrasts[f"categorical__{field}_{level}"] = (field, level, levels[dropped])
+    return contrasts
+
+
+def largest_coefficients(linear: Pipeline) -> pd.DataFrame:
+    """Pair fitted weights with transformed names and the encoder's reference levels."""
+    names = linear.named_steps["preprocess"].get_feature_names_out()
+    weights = linear.named_steps["model"].coef_
+    assert weights.shape == names.shape and np.isfinite(weights).all()
+    print(f"LinearRegression fitted: {len(weights)} coefficients for {len(names)} features.")
+    contrasts = categorical_contrasts(linear)
 
     indices = np.argsort(-np.abs(weights), kind="stable")[:3]
     np.testing.assert_array_equal(np.abs(weights[indices]), np.sort(np.abs(weights))[-3:][::-1])
@@ -217,7 +227,101 @@ def run_task_three(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
         f"The lowest unrounded mean CV RMSE selects k = {k} "
         f"({best['mean_rmse']:.6f} minutes). Exact ties favour the smaller k. "
         "The selected KNN was refitted on the full training partition as a candidate.", "",
-        "Tasks 4–8 are pending.", "",
+    ]
+    print("\n".join(rows))
+    return rows
+
+
+def evaluate_regularisation(X: pd.DataFrame, y: pd.Series, counts: dict) -> tuple:
+    """Return the unrounded candidate table, chosen rows and full-training fits."""
+    alpha_grid = np.logspace(-4, 2, 9)
+    assert len(alpha_grid) == 9 and (alpha_grid > 0).all()
+    np.testing.assert_allclose(np.diff(np.log10(alpha_grid)), 0.75)
+    folds = list(KFold(n_splits=5, shuffle=True, random_state=42).split(X))
+    models = {
+        "Ridge": Ridge(fit_intercept=True),
+        "Lasso": Lasso(fit_intercept=True, max_iter=50_000),
+        "ElasticNet": ElasticNet(fit_intercept=True, l1_ratio=0.5, max_iter=50_000),
+    }
+    records = []
+    fitted = {}
+    # Stop before publishing scores if a solver reports failure to converge.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        for name, model in models.items():
+            for alpha in alpha_grid:
+                candidate = eta_pipeline(counts, clone(model).set_params(alpha=alpha))
+                errors = -cross_val_score(candidate, X, y, cv=folds,
+                                          scoring="neg_root_mean_squared_error", error_score="raise")
+                assert errors.shape == (5,) and np.isfinite(errors).all() and (errors >= 0).all()
+                records.append({
+                    "model": name, "alpha": alpha,
+                    **{f"fold_{i}": error for i, error in enumerate(errors, 1)},
+                    "mean_rmse": errors.mean(), "std_rmse": errors.std(ddof=0),
+                })
+        scores = pd.DataFrame(records)
+        assert len(scores) == 27 and not scores.duplicated(["model", "alpha"]).any()
+        selected = scores.sort_values(["mean_rmse", "alpha"]).drop_duplicates("model")
+        print(f"Verified {len(scores)} configurations on {len(folds)} shared training folds.")
+        for row in selected.itertuples(index=False):
+            group = scores.loc[scores.model.eq(row.model)]
+            assert row.mean_rmse == group.mean_rmse.min()
+            assert row.alpha == group.loc[group.mean_rmse.eq(row.mean_rmse), "alpha"].min()
+            pipeline = eta_pipeline(counts, clone(models[row.model]).set_params(alpha=row.alpha))
+            fitted[row.model] = pipeline.fit(X, y)
+            assert np.isfinite(pipeline.named_steps["model"].coef_).all()
+            print(f"{row.model} fitted on {len(X)} training orders with finite coefficients. "
+                  f"Pipeline steps: {list(pipeline.named_steps)}")
+    return scores, selected, fitted
+
+
+def lasso_zero_summary(pipeline: Pipeline) -> list[str]:
+    """Explain each exactly zero fitted weight using its transformed feature name."""
+    names = pipeline.named_steps["preprocess"].get_feature_names_out()
+    coefficients = pipeline.named_steps["model"].coef_
+    assert coefficients.shape == names.shape and np.isfinite(coefficients).all()
+    zero_mask = coefficients == 0.0
+    zeros = names[zero_mask]
+    nonzero = np.count_nonzero(coefficients)
+    assert len(zeros) + nonzero == len(names)
+    rows = [f"Of {len(names)} transformed features, the selected Lasso gives "
+            f"{len(zeros)} exactly zero coefficients and {nonzero} nonzero coefficients."]
+    contrasts = categorical_contrasts(pipeline)
+    if len(zeros):
+        rows.extend(["", "| Zeroed feature | Interpretation |", "| --- | --- |"])
+    for name in zeros:
+        if name.startswith("numeric__"):
+            meaning = "This numerical feature contributes zero to the selected linear prediction."
+        else:
+            field, level, baseline = contrasts[name]
+            meaning = (f"For {field}, {level} has the same coefficient contribution as the "
+                       f"omitted category {baseline}, holding other transformed features fixed.")
+        rows.append(f"| `{name}` | {meaning} |")
+    return rows
+
+
+def run_task_four(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
+    """Generate Task 4 evidence from training cross-validation and selected refits."""
+    scores, selected, fitted = evaluate_regularisation(X, y, counts)
+    rows = [
+        "## Task 4 — Regularisation", "",
+        "Alpha controls the penalty on coefficient size. Ridge penalises squared weights (L2). "
+        "Lasso penalises absolute weights (L1). ElasticNet mixes both penalties with a fixed "
+        "L1 ratio of 0.5 so the search varies only the overall strength.", "",
+        "Each family uses nine logarithmically spaced strengths from 0.0001 to 100. "
+        "Every candidate uses the same five shuffled training folds (seed 42). Within each "
+        "fold the complete pipeline fits preprocessing and regression on the training portion. "
+        "The table gives validation RMSE in minutes for each fold, its arithmetic mean and "
+        "the population standard deviation across folds.", "",
+        scores.to_markdown(index=False, floatfmt=".10g"), "",
+        "Each family is refitted on all training orders at its lowest unrounded mean RMSE. "
+        "An exact tie favours the smaller alpha.", "",
+        selected[["model", "alpha", "mean_rmse"]].to_markdown(index=False, floatfmt=".10g"), "",
+        *lasso_zero_summary(fitted["Lasso"]), "",
+        "The L1 penalty has a corner at zero. A range of small improvements in data fit "
+        "can be outweighed by the penalty for moving a weight away from zero, so the optimum "
+        "can be exactly zero. The smooth L2 penalty has zero slope at zero and generally "
+        "shrinks weights gradually.", "", "Tasks 5–8 are pending.", "",
     ]
     print("\n".join(rows))
     return rows
@@ -272,6 +376,7 @@ def main() -> None:
     freq_counts = train["restaurant_id"].value_counts().to_dict()
     report.extend([TASK_TWO, "", *verify_training_features(train, freq_counts), ""])
     report.extend(run_task_three(train, train_eta, freq_counts))
+    report.extend(run_task_four(train, train_eta, freq_counts))
     REPORT_PATH.write_text("\n".join(report), encoding="utf-8")
 
 
