@@ -49,7 +49,7 @@ The assignment permits counting restaurant IDs once across the full training par
 
 Both configurations impute numeric values with training medians and categorical values with training modes. The linear configuration standardises numeric columns and drops the first one-hot category per field. Keeping every dummy would make their sum equal the intercept column, preventing unique coefficient estimates. Trees retain every category and use unscaled numeric values. Both encoders ignore unknown categories.
 
-Full-training fits here serve only to verify features and matrix rank. Later cross-validation must fit fresh imputers, scalers and encoders inside each training fold. Tasks 3–8 are pending.
+Full-training fits here serve only to verify features and matrix rank. Later cross-validation must fit fresh imputers, scalers and encoders inside each training fold.
 
 Training rows before/after join: 9,568/9,568. Unmatched: 0. Frequency dictionary: 240 IDs, 9,568 orders.
 
@@ -58,3 +58,37 @@ Linear matrix: 9,568 rows × 30 features. All entries finite, including the 5 un
 Linear rank including intercept: 31 (expected 31).
 
 Tree matrix: 9,568 rows × 35 features. All entries finite, including the 5 unseen-category checkout examples.
+
+## Task 3 — Linear and distance-based models
+
+Ordinary least squares fits an intercept and feature weights on all training orders by minimizing squared ETA errors. The table ranks weights by absolute magnitude. Interpretations hold the other transformed features fixed and describe model predictions.
+
+| Transformed feature             |   Coefficient |   Magnitude | Interpretation                                                                                                 |
+|:--------------------------------|--------------:|------------:|:---------------------------------------------------------------------------------------------------------------|
+| categorical__weather_heavy_rain |     14.037571 |   14.037571 | Predicted ETA changes by +14.037571 minutes for weather = heavy_rain compared with the omitted category clear. |
+| numeric__distance_km            |     11.253523 |   11.253523 | Predicted ETA changes by +11.253523 minutes for a one-training-standard-deviation increase in distance_km.     |
+| categorical__weather_rain       |      5.978596 |    5.978596 | Predicted ETA changes by +5.978596 minutes for weather = rain compared with the omitted category clear.        |
+
+KNN predicts by averaging the ETAs of the k nearest training orders. Scaling numeric features limits the influence of their measurement units on distance. Each candidate uses identical shuffled five-fold splits (seed 42). Each fold fits the complete pipeline on four folds and scores the fifth. The table averages the five validation RMSEs in minutes after reversing the sign of the scikit-learn scores.
+
+|   k |   Mean CV RMSE (minutes) |
+|----:|-------------------------:|
+|   3 |                 8.310616 |
+|   5 |                 7.831095 |
+|   7 |                 7.661683 |
+|   9 |                 7.570920 |
+|  11 |                 7.532490 |
+|  13 |                 7.528172 |
+|  15 |                 7.528605 |
+|  17 |                 7.528365 |
+|  19 |                 7.541966 |
+|  21 |                 7.556003 |
+|  23 |                 7.573227 |
+|  25 |                 7.585065 |
+|  27 |                 7.612296 |
+|  29 |                 7.633849 |
+|  31 |                 7.650549 |
+
+The lowest unrounded mean CV RMSE selects k = 13 (7.528172 minutes). Exact ties favour the smaller k. The selected KNN was refitted on the full training partition as a candidate.
+
+Tasks 4–8 are pending.

@@ -5,6 +5,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import KFold, cross_val_score
+from sklearn.neighbors import KNeighborsRegressor
+from sklearn.pipeline import Pipeline
 
 from src.features import ATTRIBUTES, CATEGORICAL, INPUTS, NUMERIC, RESTAURANTS
 from src.features import build_features, make_feature_pipeline
@@ -45,7 +49,7 @@ The assignment permits counting restaurant IDs once across the full training par
 
 Both configurations impute numeric values with training medians and categorical values with training modes. The linear configuration standardises numeric columns and drops the first one-hot category per field. Keeping every dummy would make their sum equal the intercept column, preventing unique coefficient estimates. Trees retain every category and use unscaled numeric values. Both encoders ignore unknown categories.
 
-Full-training fits here serve only to verify features and matrix rank. Later cross-validation must fit fresh imputers, scalers and encoders inside each training fold. Tasks 3–8 are pending."""
+Full-training fits here serve only to verify features and matrix rank. Later cross-validation must fit fresh imputers, scalers and encoders inside each training fold."""
 
 
 def read_target(path: Path) -> pd.Series:
@@ -90,11 +94,9 @@ def check_checkout_examples(train: pd.DataFrame, counts: dict) -> pd.DataFrame:
     return probe
 
 
-def verify_training_features() -> list[str]:
+def verify_training_features(train: pd.DataFrame, freq_counts: dict) -> list[str]:
     """Fit disposable training diagnostics and return the computed report rows."""
-    train = pd.read_csv("data/train.csv", usecols=INPUTS)
     assert len(train) == 9568, "Unexpected Part A training partition size."
-    freq_counts = train["restaurant_id"].value_counts().to_dict()
     total = sum(freq_counts.values())
     assert total == len(train)
     lookup_ids = pd.read_csv(RESTAURANTS, usecols=["restaurant_id"])["restaurant_id"]
@@ -130,8 +132,99 @@ def verify_training_features() -> list[str]:
     return rows
 
 
+def eta_pipeline(counts: dict, estimator: LinearRegression | KNeighborsRegressor) -> Pipeline:
+    """Give each estimator a fresh copy of the Task 2 preprocessing steps."""
+    pipeline = make_feature_pipeline(counts, "linear")
+    pipeline.steps.append(("model", estimator))
+    return pipeline
+
+
+def largest_coefficients(linear: Pipeline) -> pd.DataFrame:
+    """Pair fitted weights with transformed names and the encoder's reference levels."""
+    preprocess = linear.named_steps["preprocess"]
+    names = preprocess.get_feature_names_out()
+    weights = linear.named_steps["model"].coef_
+    assert weights.shape == names.shape and np.isfinite(weights).all()
+    print(f"LinearRegression fitted: {len(weights)} coefficients for {len(names)} features.")
+
+    encoder = preprocess.named_transformers_["categorical"].named_steps["encode"]
+    # Encoder outputs follow field order, skipping the dropped level in each field.
+    contrasts = {}
+    for field, levels, dropped in zip(CATEGORICAL, encoder.categories_, encoder.drop_idx_, strict=True):
+        for index, level in enumerate(levels):
+            if index != dropped:
+                contrasts[f"categorical__{field}_{level}"] = (field, level, levels[dropped])
+
+    indices = np.argsort(-np.abs(weights), kind="stable")[:3]
+    np.testing.assert_array_equal(np.abs(weights[indices]), np.sort(np.abs(weights))[-3:][::-1])
+    rows = []
+    for index in indices:
+        name, weight = names[index], weights[index]
+        if name.startswith("numeric__"):
+            feature = name.removeprefix("numeric__")
+            change = f"a one-training-standard-deviation increase in {feature}"
+        else:
+            field, level, reference = contrasts[name]
+            change = f"{field} = {level} compared with the omitted category {reference}"
+        rows.append((name, weight, abs(weight),
+                     f"Predicted ETA changes by {weight:+.6f} minutes for {change}."))
+    return pd.DataFrame(rows, columns=["Transformed feature", "Coefficient", "Magnitude", "Interpretation"])
+
+
+def evaluate_knn(X: pd.DataFrame, y: pd.Series, counts: dict) -> pd.DataFrame:
+    """Return unrounded fold and mean validation errors for reuse in later reporting."""
+    folds = list(KFold(n_splits=5, shuffle=True, random_state=42).split(X))
+    records = []
+    for k in range(3, 32, 2):
+        candidate = eta_pipeline(counts, KNeighborsRegressor(n_neighbors=k))
+        errors = -cross_val_score(candidate, X, y, cv=folds,
+                                  scoring="neg_root_mean_squared_error", error_score="raise")
+        assert errors.shape == (5,) and np.isfinite(errors).all() and (errors >= 0).all()
+        records.append({"k": k, "fold_rmse": errors, "mean_rmse": errors.mean()})
+    assert len(records) == 15
+    print(f"Evaluated {len(records)} candidates on the same {len(folds)} folds.")
+    return pd.DataFrame(records)
+
+
+def run_task_three(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
+    """Fit training candidates and format the coefficient and validation tables."""
+    assert len(X) == len(y) == 9568 and X.index.equals(y.index)
+    assert np.isfinite(y).all()
+    print(f"Training rows with finite targets: {len(y)}")
+    linear = eta_pipeline(counts, LinearRegression(fit_intercept=True)).fit(X, y)
+    coefficients = largest_coefficients(linear)
+    scores = evaluate_knn(X, y, counts)
+    best = scores.sort_values(["mean_rmse", "k"]).iloc[0]
+    k = int(best["k"])
+    assert k == scores.loc[scores["mean_rmse"].eq(scores["mean_rmse"].min()), "k"].min()
+    fitted = eta_pipeline(counts, KNeighborsRegressor(n_neighbors=k)).fit(X, y)
+    assert fitted.named_steps["model"].n_samples_fit_ == len(X)
+    print(f"Selected KNN fitted on {len(X)} orders. Pipeline steps for both estimators:",
+          list(fitted.named_steps))
+    rows = [
+        "## Task 3 — Linear and distance-based models", "",
+        "Ordinary least squares fits an intercept and feature weights on all training orders "
+        "by minimizing squared ETA errors. The table ranks weights by absolute magnitude. "
+        "Interpretations hold the other transformed features fixed and describe model predictions.", "",
+        coefficients.to_markdown(index=False, floatfmt=".6f"), "",
+        "KNN predicts by averaging the ETAs of the k nearest training orders. Scaling numeric "
+        "features limits the influence of their measurement units on distance. Each candidate "
+        "uses identical shuffled five-fold splits (seed 42). Each fold fits the complete "
+        "pipeline on four folds and scores the fifth. The table averages the five validation "
+        "RMSEs in minutes after reversing the sign of the scikit-learn scores.", "",
+        scores[["k", "mean_rmse"]].rename(columns={"mean_rmse": "Mean CV RMSE (minutes)"})
+        .to_markdown(index=False, floatfmt=(".0f", ".6f")), "",
+        f"The lowest unrounded mean CV RMSE selects k = {k} "
+        f"({best['mean_rmse']:.6f} minutes). Exact ties favour the smaller k. "
+        "The selected KNN was refitted on the full training partition as a candidate.", "",
+        "Tasks 4–8 are pending.", "",
+    ]
+    print("\n".join(rows))
+    return rows
+
+
 def main() -> None:
-    """Evaluate the mean baseline and verify training-only ETA preprocessing."""
+    """Report the mean baseline, feature checks and training-only candidate fits."""
     train_eta = read_target(Path("data/train.csv"))
     test_eta = read_target(Path("data/test.csv"))
     training_mean = train_eta.mean()
@@ -175,7 +268,10 @@ def main() -> None:
         "and tuning use training data exclusively.",
         "",
     ])
-    report.extend([TASK_TWO, "", *verify_training_features(), ""])
+    train = pd.read_csv("data/train.csv", usecols=INPUTS, skip_blank_lines=False)
+    freq_counts = train["restaurant_id"].value_counts().to_dict()
+    report.extend([TASK_TWO, "", *verify_training_features(train, freq_counts), ""])
+    report.extend(run_task_three(train, train_eta, freq_counts))
     REPORT_PATH.write_text("\n".join(report), encoding="utf-8")
 
 
