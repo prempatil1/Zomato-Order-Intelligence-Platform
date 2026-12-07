@@ -155,4 +155,43 @@ Of 30 transformed features, the selected Lasso gives 13 exactly zero coefficient
 
 The L1 penalty has a corner at zero. A range of small improvements in data fit can be outweighed by the penalty for moving a weight away from zero, so the optimum can be exactly zero. The smooth L2 penalty has zero slope at zero and generally shrinks weights gradually.
 
-Tasks 5–8 are pending.
+## Task 5 — Tree ensembles
+
+A seed-42 unstratified 80/20 split of 9,568 training orders supplies 7,654 fitting and 1,914 shared validation orders. Each tree prefix learns its imputations and full one-hot encoding from the fitting rows. Restaurant frequencies come from the original training partition. Task 5 uses training orders exclusively.
+
+The initial forest averages 200 bootstrap trees (minimum leaf size 10, seed 42, all CPU cores). Each tree samples fitting rows with replacement. Each order's out-of-bag (OOB) prediction averages the trees whose samples omitted it. R² measures the fraction of variation explained relative to a mean prediction. OOB R² is 0.836143 and validation R² is 0.834102 (OOB minus validation +0.002041). OOB rows contributed to fitting preprocessing, so the separate validation rows also check generalisation of the preprocessing step.
+
+XGBoost adds trees sequentially to reduce squared error. The initial CPU histogram model uses depth 4, learning rate 0.05 and seed 42. It monitors RMSE on the transformed validation rows with patience 20 and a budget of 1000 rounds. Best iteration 154 (zero-based) uses 155 rounds and gives validation RMSE 5.533089 minutes. Training ran for 175 rounds. Stopped before the budget: True. Validation predictions use the best iteration.
+
+| model         |   validation_r2 |   validation_rmse_min |
+|:--------------|----------------:|----------------------:|
+| Random Forest |        0.834102 |              5.827720 |
+| XGBoost       |        0.850452 |              5.533089 |
+
+### Top five forest features by impurity reduction
+
+Each value is the feature's share of impurity reduction across forest splits.
+
+| feature                            |   impurity_importance |
+|:-----------------------------------|----------------------:|
+| numeric__distance_km               |              0.693942 |
+| numeric__avg_prep_min              |              0.129381 |
+| numeric__distance_rain_interaction |              0.057786 |
+| numeric__rider_load                |              0.027622 |
+| numeric__peak_hour                 |              0.024480 |
+
+### Top five forest features by permutation importance
+
+Each validation column is shuffled individually ten times (seed 42). The mean and standard deviation describe the signed increase in RMSE in minutes across repeats.
+
+| feature                            |   mean_increase_min |   std_min |
+|:-----------------------------------|--------------------:|----------:|
+| numeric__distance_km               |            9.848384 |  0.139414 |
+| numeric__avg_prep_min              |            2.786420 |  0.094853 |
+| numeric__distance_rain_interaction |            1.390827 |  0.063517 |
+| numeric__peak_hour                 |            0.695954 |  0.048156 |
+| numeric__rider_load                |            0.673534 |  0.036194 |
+
+Rankings can differ because impurity importance favours high-cardinality features with many possible splits, while correlated features can substitute for a shuffled column.
+
+Tasks 6–8 are pending.

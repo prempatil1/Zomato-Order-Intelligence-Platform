@@ -1,17 +1,22 @@
 """Run Part B Stage 1 from the repository root with python -m scripts.partB_eta."""
 
 from pathlib import Path
+from typing import Literal
 import warnings
 
 import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
 from sklearn.base import clone
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.inspection import permutation_importance
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, Lasso, LinearRegression, Ridge
-from sklearn.model_selection import KFold, cross_val_score
+from sklearn.metrics import r2_score, root_mean_squared_error
+from sklearn.model_selection import KFold, cross_val_score, train_test_split
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
+from xgboost import XGBRegressor
 
 from src.features import ATTRIBUTES, CATEGORICAL, INPUTS, NUMERIC, RESTAURANTS
 from src.features import build_features, make_feature_pipeline
@@ -136,10 +141,12 @@ def verify_training_features(train: pd.DataFrame, freq_counts: dict) -> list[str
 
 
 def eta_pipeline(
-    counts: dict, estimator: LinearRegression | KNeighborsRegressor | Ridge | Lasso | ElasticNet
+    counts: dict,
+    estimator: LinearRegression | KNeighborsRegressor | Ridge | Lasso | ElasticNet | RandomForestRegressor | XGBRegressor,
+    family: Literal["linear", "tree"] = "linear",
 ) -> Pipeline:
     """Give each estimator a fresh copy of the Task 2 preprocessing steps."""
-    pipeline = make_feature_pipeline(counts, "linear")
+    pipeline = make_feature_pipeline(counts, family)
     pipeline.steps.append(("model", estimator))
     return pipeline
 
@@ -321,7 +328,142 @@ def run_task_four(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
         "The L1 penalty has a corner at zero. A range of small improvements in data fit "
         "can be outweighed by the penalty for moving a weight away from zero, so the optimum "
         "can be exactly zero. The smooth L2 penalty has zero slope at zero and generally "
-        "shrinks weights gradually.", "", "Tasks 5–8 are pending.", "",
+        "shrinks weights gradually.", "",
+    ]
+    print("\n".join(rows))
+    return rows
+
+
+def eta_validation_split(train: pd.DataFrame, y: pd.Series) -> tuple:
+    """Keep the original CSV row indices when splitting inputs and targets together."""
+    assert train.index.is_unique and train.index.equals(y.index)
+    fit, valid, y_fit, y_valid = train_test_split(train, y, test_size=0.2, random_state=42)
+    assert (len(train), len(fit), len(valid)) == (9568, 7654, 1914)
+    assert fit.index.intersection(valid.index).empty
+    assert fit.index.union(valid.index).sort_values().equals(train.index.sort_values())
+    pd.testing.assert_series_equal(y_fit, y.loc[fit.index])
+    pd.testing.assert_series_equal(y_valid, y.loc[valid.index])
+    print(f"Verified {len(train)} aligned training orders split into {len(fit)} fitting "
+          f"and {len(valid)} validation rows with disjoint indices and complete coverage.")
+    return fit, valid, y_fit, y_valid
+
+
+def fit_eta_ensembles(fit, valid, y_fit, y_valid, counts) -> tuple:
+    """Return both raw-input pipelines, their shared-split metrics and boosting diagnostics."""
+    forest = eta_pipeline(counts, RandomForestRegressor(
+        n_estimators=200, min_samples_leaf=10, bootstrap=True, oob_score=True,
+        random_state=42, n_jobs=-1,
+    ), family="tree").fit(fit, y_fit)
+    rf = forest.named_steps["model"]
+    assert rf.oob_prediction_.shape == y_fit.shape and np.isfinite(rf.oob_prediction_).all()
+    np.testing.assert_allclose(rf.oob_score_, r2_score(y_fit, rf.oob_prediction_))
+    rf_predictions = forest.predict(valid)
+
+    # eval_set bypasses sklearn pipeline transformations, so prepare both matrices here.
+    prefix = make_feature_pipeline(counts, "tree")
+    fit_matrix = prefix.fit_transform(fit)
+    valid_matrix = prefix.transform(valid)
+    assert fit_matrix.shape[1] == valid_matrix.shape[1]
+    assert issparse(fit_matrix) == issparse(valid_matrix)
+    for matrix in (fit_matrix, valid_matrix):
+        values = matrix.data if issparse(matrix) else matrix
+        assert np.issubdtype(values.dtype, np.number) and np.isfinite(values).all()
+    booster = XGBRegressor(
+        n_estimators=1000, learning_rate=0.05, max_depth=4, objective="reg:squarederror",
+        eval_metric="rmse", early_stopping_rounds=20, tree_method="hist", device="cpu",
+        random_state=42,
+    )
+    booster.fit(fit_matrix, y_fit, eval_set=[(valid_matrix, y_valid)], verbose=False)
+    history = np.asarray(booster.evals_result()["validation_0"]["rmse"])
+    rounds = booster.get_booster().num_boosted_rounds()
+    best = booster.best_iteration
+    assert np.isfinite(history).all() and 0 <= best < rounds == len(history) <= booster.n_estimators
+    np.testing.assert_allclose(booster.best_score, history.min())
+    np.testing.assert_allclose(booster.best_score, history[best])
+    xgb_predictions = booster.predict(valid_matrix, iteration_range=(0, best + 1))
+    prefix.steps.append(("model", booster))
+    np.testing.assert_allclose(prefix.predict(valid), xgb_predictions, rtol=1e-7, atol=1e-7)
+
+    metrics = pd.DataFrame([
+        {"model": name, "validation_r2": r2_score(y_valid, predictions),
+         "validation_rmse_min": root_mean_squared_error(y_valid, predictions)}
+        for name, predictions in [("Random Forest", rf_predictions), ("XGBoost", xgb_predictions)]
+    ])
+    assert np.isfinite(metrics[["validation_r2", "validation_rmse_min"]]).all().all()
+    np.testing.assert_allclose(metrics.iloc[1]["validation_rmse_min"], booster.best_score, rtol=1e-5)
+    for pipeline in (forest, prefix):
+        assert pipeline.named_steps["features"].kw_args["freq_counts"] == counts
+    print(f"Verified both tree pipelines use the full-training counts ({sum(counts.values())} "
+          f"orders) and share {len(valid)} validation rows. Best-round predictions agree.")
+    return forest, prefix, metrics
+
+
+def forest_importances(forest: Pipeline, valid: pd.DataFrame, y_valid: pd.Series) -> tuple:
+    """Rank impurity reductions and validation RMSE increases on matching columns."""
+    rf = forest.named_steps["model"]
+    names = forest.named_steps["preprocess"].get_feature_names_out()
+    matrix = forest[:-1].transform(valid)
+    if issparse(matrix):
+        matrix = matrix.toarray()
+    permutation = permutation_importance(rf, matrix, y_valid, scoring="neg_root_mean_squared_error",
+                                         n_repeats=10, random_state=42)
+    assert matrix.shape[1] == rf.n_features_in_ == len(names)
+    assert rf.feature_importances_.shape == names.shape
+    assert permutation.importances.shape == (len(names), 10)
+    impurity = pd.DataFrame({"feature": names, "impurity_importance": rf.feature_importances_})
+    shuffled = pd.DataFrame({"feature": names, "mean_increase_min": permutation.importances_mean,
+                             "std_min": permutation.importances_std})
+    assert np.isfinite(impurity.iloc[:, 1:]).all().all() and np.isfinite(shuffled.iloc[:, 1:]).all().all()
+    top_impurity = impurity.nlargest(5, "impurity_importance")
+    top_shuffled = shuffled.nlargest(5, "mean_increase_min")
+    assert len(top_impurity) == len(top_shuffled) == 5
+    assert top_impurity.impurity_importance.is_monotonic_decreasing
+    assert top_shuffled.mean_increase_min.is_monotonic_decreasing
+    print(f"Verified both importance rankings across {len(names)} transformed columns.")
+    return top_impurity, top_shuffled
+
+
+def run_task_five(train: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
+    """Render the fixed-split diagnostic fits and the two forest rankings."""
+    split = eta_validation_split(train, y)
+    fit, valid, _, y_valid = split
+    forest, xgb, metrics = fit_eta_ensembles(*split, counts)
+    impurity, permutation = forest_importances(forest, valid, y_valid)
+    rf, booster = forest.named_steps["model"], xgb.named_steps["model"]
+    rounds = booster.get_booster().num_boosted_rounds()
+    gap = rf.oob_score_ - metrics.iloc[0]["validation_r2"]
+    rows = [
+        "## Task 5 — Tree ensembles", "",
+        f"A seed-42 unstratified 80/20 split of {len(train):,} training orders supplies "
+        f"{len(fit):,} fitting and {len(valid):,} shared validation orders. Each tree prefix "
+        "learns its imputations and full one-hot encoding from the fitting rows. Restaurant "
+        "frequencies come from the original training partition. Task 5 uses training orders exclusively.", "",
+        f"The initial forest averages {rf.n_estimators} bootstrap trees (minimum leaf size "
+        f"{rf.min_samples_leaf}, seed 42, all CPU cores). Each tree samples fitting rows with "
+        "replacement. Each order's out-of-bag (OOB) prediction averages the trees whose samples "
+        "omitted it. R² measures the fraction of variation explained relative to a mean prediction. "
+        f"OOB R² is {rf.oob_score_:.6f} and validation R² is {metrics.iloc[0]['validation_r2']:.6f} "
+        f"(OOB minus validation {gap:+.6f}). OOB rows contributed to fitting preprocessing, "
+        "so the separate validation rows also check generalisation of the preprocessing step.", "",
+        "XGBoost adds trees sequentially to reduce squared error. The initial CPU histogram model "
+        f"uses depth {booster.max_depth}, learning rate {booster.learning_rate} and seed 42. "
+        f"It monitors RMSE on the transformed validation rows with patience {booster.early_stopping_rounds} "
+        f"and a budget of {booster.n_estimators} rounds. Best iteration {booster.best_iteration} "
+        f"(zero-based) uses {booster.best_iteration + 1} rounds and gives validation RMSE "
+        f"{booster.best_score:.6f} minutes. Training ran for {rounds} rounds. "
+        f"Stopped before the budget: {rounds < booster.n_estimators}. "
+        "Validation predictions use the best iteration.", "",
+        metrics.to_markdown(index=False, floatfmt=".6f"), "",
+        "### Top five forest features by impurity reduction", "",
+        "Each value is the feature's share of impurity reduction across forest splits.", "",
+        impurity.to_markdown(index=False, floatfmt=".6f"), "",
+        "### Top five forest features by permutation importance", "",
+        "Each validation column is shuffled individually ten times (seed 42). The mean and "
+        "standard deviation describe the signed increase in RMSE in minutes across repeats.", "",
+        permutation.to_markdown(index=False, floatfmt=".6f"), "",
+        "Rankings can differ because impurity importance favours high-cardinality features with "
+        "many possible splits, while correlated features can substitute for a shuffled column.", "",
+        "Tasks 6–8 are pending.", "",
     ]
     print("\n".join(rows))
     return rows
@@ -377,6 +519,7 @@ def main() -> None:
     report.extend([TASK_TWO, "", *verify_training_features(train, freq_counts), ""])
     report.extend(run_task_three(train, train_eta, freq_counts))
     report.extend(run_task_four(train, train_eta, freq_counts))
+    report.extend(run_task_five(train, train_eta, freq_counts))
     REPORT_PATH.write_text("\n".join(report), encoding="utf-8")
 
 
