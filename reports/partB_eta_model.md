@@ -229,4 +229,37 @@ Selection used the lowest unrounded mean CV RMSE with run ID ordering for exact 
 
 Test RMSE reduction relative to the training-mean baseline: 62.190439%. Minimum 30% reduction: PASS.
 
-Tasks 7–8 are pending.
+## Task 7 — Residual and segment analysis
+
+This analysis reuses the selected model's predictions for all 2,392 held-out orders. Residual equals actual minus predicted delivery time. A positive residual means the ETA underestimated delivery time and a negative one means it overestimated it.
+
+Mean residual is +0.0049 minutes and residual standard deviation is 5.5779 minutes. All residual standard deviations use the sample formula (ddof=1). A mean near zero can conceal large individual errors of opposite signs.
+
+On these synthetic orders, estimates are off by 4.1435 minutes on average in absolute terms. RMSE is 5.5768 minutes and gives larger errors more weight.
+
+| city      |   orders |   rmse_min |
+|:----------|---------:|-----------:|
+| Bengaluru | 518.0000 |     5.2853 |
+| Mumbai    | 525.0000 |     5.4239 |
+| Delhi     | 450.0000 |     5.4767 |
+| Hyderabad | 426.0000 |     5.4226 |
+| Pune      | 473.0000 |     6.2460 |
+
+Bands use original order distances in km. Short covers (0, 3], medium covers (3, 6], and long covers distances above 6. Missing distances form a separate group.
+
+| segment          |   orders |   rmse_min |   residual_sd_min |
+|:-----------------|---------:|-----------:|------------------:|
+| short            | 950.0000 |     4.3477 |            4.3499 |
+| medium           | 866.0000 |     4.9430 |            4.9449 |
+| long             | 485.0000 |     5.9220 |            5.9280 |
+| distance missing |  91.0000 |    14.1678 |           14.1522 |
+
+The 91 orders missing distance match the reference count of 91. Error spread increases from short through medium to long trips. Wider ETA ranges may be appropriate for longer trips.
+
+The highest city RMSE is 6.2460 minutes in Pune. The highest distance-group RMSE is 14.1678 minutes for distance missing orders.
+
+### Model limitations
+
+Among the reported segments, estimates are least reliable for distance missing orders (RMSE 14.1678 minutes). These synthetic orders provide limited evidence about how accurately the model would handle delays in live delivery operations.
+
+Task 8 remains pending.

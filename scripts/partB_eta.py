@@ -656,6 +656,14 @@ def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
     assert is_final.sum() == 1 and log.loc[~is_final, test_cols].isna().all().all()
     assert np.isfinite(log.loc[is_final, test_cols].to_numpy(dtype=float)).all()
     assert final["val_rmse"] == winner.val_rmse
+    assert len(log) == 75, "Unexpected number of ETA experiment records."
+    if LOG_PATH.exists():
+        checkpoint = pd.read_csv(LOG_PATH, float_precision="round_trip")
+        pd.testing.assert_frame_equal(
+            log.reset_index(drop=True), checkpoint, check_dtype=False,
+            check_exact=False, rtol=1e-7, atol=1e-9, obj="Task 6 experiment checkpoint",
+        )
+    print(f"Verified {len(log)} experiment rows with the required schema and exclusive FINAL test metrics.")
     LOG_PATH.parent.mkdir(exist_ok=True)
     log.to_csv(LOG_PATH, index=False)
 
@@ -689,10 +697,93 @@ def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
         "The winner was fixed and refitted on all training orders before predicting held-out ETAs.", "",
         log.loc[is_final, columns + test_cols].to_markdown(index=False, floatfmt=".10g"), "",
         f"Test RMSE reduction relative to the training-mean baseline: {reduction:.6f}%. "
-        f"Minimum 30% reduction: {'PASS' if passed else 'FAIL'}.", "", "Tasks 7–8 are pending.", "",
+        f"Minimum 30% reduction: {'PASS' if passed else 'FAIL'}.", "",
     ]
     print("\n".join(rows))
-    return rows, final_pipeline, predictions
+    return rows, final_pipeline, test, pd.Series(predictions, index=test.index), final
+
+
+def segment_errors(residuals: pd.Series, labels: pd.Series, order: list,
+                   include_spread: bool) -> pd.DataFrame:
+    """Summarise a partition and reconcile its order-weighted MSE with overall MSE."""
+    assert labels.index.equals(residuals.index) and labels.notna().all()
+    assert set(labels.unique()) == set(order)
+    groups = residuals.groupby(labels, observed=True)
+    table = groups.size().reindex(order).to_frame("orders")
+    assert table.orders.gt(0).all() and table.orders.sum() == len(residuals)
+    mse = residuals.pow(2).groupby(labels, observed=True).mean().reindex(order)
+    table["rmse_min"] = np.sqrt(mse)
+    if include_spread:
+        assert table.orders.ge(2).all()
+        table["residual_sd_min"] = groups.std(ddof=1).reindex(order)
+    assert np.isfinite(table.to_numpy()).all() and table.ge(0).all().all()
+    np.testing.assert_allclose(np.average(table.rmse_min ** 2, weights=table.orders),
+                               (residuals ** 2).mean(), rtol=1e-12)
+    return table
+
+
+def run_task_seven(test: pd.DataFrame, predictions: pd.Series, final: dict) -> list[str]:
+    """Describe held-out errors using Task 6 predictions in their original row order."""
+    actual = test[TARGET]
+    assert actual.index.is_unique and predictions.index.equals(actual.index)
+    assert predictions.shape == actual.shape == (2392,)
+    assert np.isfinite(actual).all() and np.isfinite(predictions).all()
+    residuals = actual - predictions
+    assert np.isfinite(residuals).all()
+    rmse, mae = np.sqrt((residuals ** 2).mean()), residuals.abs().mean()
+    np.testing.assert_allclose([rmse, mae], [final["test_rmse"], final["test_mae"]], rtol=1e-12)
+    cities = segment_errors(residuals, test.city, ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune"], False)
+    distance = test.distance_km
+    present = distance.dropna()
+    assert np.isfinite(present).all() and present.gt(0).all()
+    bands = ["short", "medium", "long"]
+    # Right-closed intervals partition positive distances; NaN stays outside all three.
+    band = pd.cut(distance, [0, 3, 6, np.inf], labels=bands)
+    assert band.isna().equals(distance.isna())
+    band = band.cat.add_categories(["distance missing"]).fillna("distance missing").rename("segment")
+    distances = segment_errors(residuals, band, [*bands, "distance missing"], True)
+    missing = int(distances.loc["distance missing", "orders"])
+    assert missing == distance.isna().sum()
+    short, medium, long = distances.loc[bands, "residual_sd_min"]
+    if short < medium < long:
+        pattern = "Error spread increases from short through medium to long trips. Wider ETA ranges may be appropriate for longer trips."
+    elif short > medium > long:
+        pattern = "Error spread decreases across the observed bands. The shorter trips show greater uncertainty and may warrant wider ETA ranges."
+    else:
+        pattern = "The three spreads show no strict increasing or decreasing pattern. These bands give little basis for progressively widening ETA ranges with distance."
+    worst_city = cities.rmse_min.idxmax()
+    worst_band = distances.rmse_min.idxmax()
+    worst = pd.concat([cities.rmse_min, distances.rmse_min])
+    least = worst.idxmax()
+    rows = [
+        "## Task 7 — Residual and segment analysis", "",
+        f"This analysis reuses the selected model's predictions for all {len(test):,} held-out "
+        "orders. Residual equals actual minus predicted delivery time. A positive residual means "
+        "the ETA underestimated delivery time and a negative one means it overestimated it.", "",
+        f"Mean residual is {residuals.mean():+.4f} minutes and residual standard deviation is "
+        f"{residuals.std(ddof=1):.4f} minutes. All residual standard deviations use the sample "
+        "formula (ddof=1). A mean near zero can conceal large individual errors of opposite signs.", "",
+        f"On these synthetic orders, estimates are off by {mae:.4f} minutes on average in "
+        f"absolute terms. RMSE is {rmse:.4f} minutes and gives larger errors more weight.", "",
+        cities.to_markdown(floatfmt=".4f"), "",
+        "Bands use original order distances in km. Short covers (0, 3], medium covers (3, 6], "
+        "and long covers distances above 6. Missing distances form a separate group.", "",
+        distances.to_markdown(floatfmt=".4f"), "",
+        f"The {missing} orders missing distance {'match' if missing == 91 else 'differ from'} "
+        "the reference count of 91. " + pattern, "",
+        f"The highest city RMSE is {cities.loc[worst_city, 'rmse_min']:.4f} minutes in {worst_city}. "
+        f"The highest distance-group RMSE is {distances.loc[worst_band, 'rmse_min']:.4f} "
+        f"minutes for {worst_band} orders.", "",
+        "### Model limitations", "",
+        f"Among the reported segments, estimates are least reliable for {least} orders "
+        f"(RMSE {worst[least]:.4f} minutes). These synthetic orders provide limited evidence "
+        "about how accurately the model would handle delays in live delivery operations.", "",
+        "Task 8 remains pending.", "",
+    ]
+    print(f"Verified {len(test)} aligned targets and predictions, FINAL RMSE and MAE, "
+          "complete city and distance coverage, and both weighted MSE reconciliations.")
+    print("\n".join(rows))
+    return rows
 
 
 def main() -> None:
@@ -752,9 +843,11 @@ def main() -> None:
     verify_prior_report(report)
     runs = collect_experiments(train, train_eta, freq_counts, folds, knn, penalties, reg_fits,
                                forest, diagnostic, metrics)
-    six, final_pipeline, predictions = run_task_six(train, train_eta, folds, split, runs, baseline_rmse)
+    six, final_pipeline, test, predictions, final = run_task_six(train, train_eta, folds, split, runs, baseline_rmse)
     report.extend(six)
+    report.extend(run_task_seven(test, predictions, final))
     REPORT_PATH.write_text("\n".join(report), encoding="utf-8")
+    print(f"Regenerated {REPORT_PATH} through Task 7.")
 
 
 if __name__ == "__main__":
