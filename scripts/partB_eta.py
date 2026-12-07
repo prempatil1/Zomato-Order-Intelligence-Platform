@@ -1,5 +1,9 @@
 """Run Part B Stage 1 from the repository root with python -m scripts.partB_eta."""
 
+from dataclasses import dataclass
+import hashlib
+import json
+import re
 from pathlib import Path
 from typing import Literal
 import warnings
@@ -8,12 +12,13 @@ import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
 from sklearn.base import clone
+from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, Lasso, LinearRegression, Ridge
-from sklearn.metrics import r2_score, root_mean_squared_error
-from sklearn.model_selection import KFold, cross_val_score, train_test_split
+from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+from sklearn.model_selection import GridSearchCV, KFold, RandomizedSearchCV, cross_val_score, train_test_split
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
 from xgboost import XGBRegressor
@@ -188,9 +193,8 @@ def largest_coefficients(linear: Pipeline) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["Transformed feature", "Coefficient", "Magnitude", "Interpretation"])
 
 
-def evaluate_knn(X: pd.DataFrame, y: pd.Series, counts: dict) -> pd.DataFrame:
+def evaluate_knn(X: pd.DataFrame, y: pd.Series, counts: dict, folds: list) -> pd.DataFrame:
     """Return unrounded fold and mean validation errors for reuse in later reporting."""
-    folds = list(KFold(n_splits=5, shuffle=True, random_state=42).split(X))
     records = []
     for k in range(3, 32, 2):
         candidate = eta_pipeline(counts, KNeighborsRegressor(n_neighbors=k))
@@ -203,14 +207,14 @@ def evaluate_knn(X: pd.DataFrame, y: pd.Series, counts: dict) -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
-def run_task_three(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
+def run_task_three(X: pd.DataFrame, y: pd.Series, counts: dict, folds: list) -> tuple:
     """Fit training candidates and format the coefficient and validation tables."""
     assert len(X) == len(y) == 9568 and X.index.equals(y.index)
     assert np.isfinite(y).all()
     print(f"Training rows with finite targets: {len(y)}")
     linear = eta_pipeline(counts, LinearRegression(fit_intercept=True)).fit(X, y)
     coefficients = largest_coefficients(linear)
-    scores = evaluate_knn(X, y, counts)
+    scores = evaluate_knn(X, y, counts, folds)
     best = scores.sort_values(["mean_rmse", "k"]).iloc[0]
     k = int(best["k"])
     assert k == scores.loc[scores["mean_rmse"].eq(scores["mean_rmse"].min()), "k"].min()
@@ -236,15 +240,14 @@ def run_task_three(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
         "The selected KNN was refitted on the full training partition as a candidate.", "",
     ]
     print("\n".join(rows))
-    return rows
+    return rows, scores
 
 
-def evaluate_regularisation(X: pd.DataFrame, y: pd.Series, counts: dict) -> tuple:
+def evaluate_regularisation(X: pd.DataFrame, y: pd.Series, counts: dict, folds: list) -> tuple:
     """Return the unrounded candidate table, chosen rows and full-training fits."""
     alpha_grid = np.logspace(-4, 2, 9)
     assert len(alpha_grid) == 9 and (alpha_grid > 0).all()
     np.testing.assert_allclose(np.diff(np.log10(alpha_grid)), 0.75)
-    folds = list(KFold(n_splits=5, shuffle=True, random_state=42).split(X))
     models = {
         "Ridge": Ridge(fit_intercept=True),
         "Lasso": Lasso(fit_intercept=True, max_iter=50_000),
@@ -307,9 +310,9 @@ def lasso_zero_summary(pipeline: Pipeline) -> list[str]:
     return rows
 
 
-def run_task_four(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
+def run_task_four(X: pd.DataFrame, y: pd.Series, counts: dict, folds: list) -> tuple:
     """Generate Task 4 evidence from training cross-validation and selected refits."""
-    scores, selected, fitted = evaluate_regularisation(X, y, counts)
+    scores, selected, fitted = evaluate_regularisation(X, y, counts, folds)
     rows = [
         "## Task 4 — Regularisation", "",
         "Alpha controls the penalty on coefficient size. Ridge penalises squared weights (L2). "
@@ -331,7 +334,7 @@ def run_task_four(X: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
         "shrinks weights gradually.", "",
     ]
     print("\n".join(rows))
-    return rows
+    return rows, scores, fitted
 
 
 def eta_validation_split(train: pd.DataFrame, y: pd.Series) -> tuple:
@@ -423,9 +426,8 @@ def forest_importances(forest: Pipeline, valid: pd.DataFrame, y_valid: pd.Series
     return top_impurity, top_shuffled
 
 
-def run_task_five(train: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
+def run_task_five(train: pd.DataFrame, split: tuple, counts: dict) -> tuple:
     """Render the fixed-split diagnostic fits and the two forest rankings."""
-    split = eta_validation_split(train, y)
     fit, valid, _, y_valid = split
     forest, xgb, metrics = fit_eta_ensembles(*split, counts)
     impurity, permutation = forest_importances(forest, valid, y_valid)
@@ -463,10 +465,234 @@ def run_task_five(train: pd.DataFrame, y: pd.Series, counts: dict) -> list[str]:
         permutation.to_markdown(index=False, floatfmt=".6f"), "",
         "Rankings can differ because impurity importance favours high-cardinality features with "
         "many possible splits, while correlated features can substitute for a shuffled column.", "",
-        "Tasks 6–8 are pending.", "",
     ]
     print("\n".join(rows))
-    return rows
+    return rows, forest, xgb, metrics
+
+
+LOG_PATH = Path("experiments/experiment_log.csv")
+LOG_COLUMNS = ["run_id", "model", "data_version", "params_json", "cv_rmse_mean",
+               "cv_rmse_std", "val_rmse", "test_rmse", "test_mae", "test_r2", "notes"]
+RF_GRID = {"model__n_estimators": [100, 200], "model__max_depth": [8, None],
+           "model__min_samples_leaf": [5, 10]}
+XGB_SPACE = {"model__n_estimators": [100, 150, 200, 300], "model__max_depth": [2, 3, 4, 5],
+             "model__learning_rate": [0.03, 0.05, 0.1], "model__subsample": [0.8, 1.0],
+             "model__colsample_bytree": [0.8, 1.0]}
+
+
+@dataclass
+class Experiment:
+    """One reproducible estimator configuration and its training-only evidence."""
+    run_id: str
+    pipeline: Pipeline
+    notes: str
+    errors: np.ndarray | None = None
+    validation: float | None = None
+    eligible: bool = True
+
+
+def fixed_round_pipeline(diagnostic: Pipeline) -> Pipeline:
+    """Clone the XGBoost pipeline, replacing its stopping rule with a fixed budget."""
+    rounds = diagnostic.named_steps["model"].best_iteration + 1
+    return clone(diagnostic).set_params(model__early_stopping_rounds=None,
+                                        model__n_estimators=rounds, model__n_jobs=2,
+                                        model__subsample=1.0, model__colsample_bytree=1.0)
+
+
+def search_experiments(train, y, folds, forest, fixed_xgb) -> list[Experiment]:
+    """Keep each search candidate and its five actual validation-fold errors."""
+    settings = dict(cv=folds, scoring="neg_root_mean_squared_error", error_score="raise",
+                    refit=False, n_jobs=1)
+    searches = [
+        ("RF_GRID", 8, GridSearchCV(clone(forest).set_params(model__n_jobs=2), RF_GRID, **settings)),
+        ("XGB_RANDOM", 20, RandomizedSearchCV(fixed_xgb, XGB_SPACE, n_iter=20,
+                                             random_state=42, **settings)),
+    ]
+    experiments = []
+    for label, expected, search in searches:
+        estimator = search.estimator.named_steps["model"]
+        if isinstance(estimator, XGBRegressor):
+            assert estimator.early_stopping_rounds is None and estimator.callbacks is None
+        search.fit(train, y)
+        result = search.cv_results_
+        assert len({json.dumps(p, sort_keys=True) for p in result["params"]}) == expected
+        for i, params in enumerate(result["params"]):
+            errors = -np.array([result[f"split{j}_test_score"][i] for j in range(5)])
+            assert np.isfinite(errors).all() and (errors >= 0).all()
+            np.testing.assert_allclose(errors.mean(), -result["mean_test_score"][i])
+            np.testing.assert_allclose(errors.std(), result["std_test_score"][i])
+            candidate = clone(search.estimator).set_params(**params)
+            experiments.append(Experiment(f"{label}_{i + 1:02}", candidate, label, errors))
+        print(f"{label}: verified {expected} distinct candidates on five shared folds.")
+    return experiments
+
+
+def collect_experiments(train, y, counts, folds, knn, penalties, reg_fits,
+                        forest, diagnostic, ensemble_metrics) -> list[Experiment]:
+    """Combine prior fold evidence, search results and the Task 5 validation fits."""
+    baseline = Pipeline([("model", DummyRegressor(strategy="mean"))])
+    runs = [Experiment("BASELINE", baseline, "Mean of fitting targets. Reference only.", eligible=False),
+            Experiment("LINEAR", eta_pipeline(counts, LinearRegression()), "Task 3 linear regression.")]
+    for row in knn.itertuples(index=False):
+        runs.append(Experiment(f"KNN_{row.k:02}", eta_pipeline(counts, KNeighborsRegressor(row.k)),
+                               "Task 3 neighbourhood search.", row.fold_rmse))
+    for i, row in enumerate(penalties.to_dict("records"), 1):
+        candidate = clone(reg_fits[row["model"]]).set_params(model__alpha=row["alpha"])
+        errors = np.array([row[f"fold_{j}"] for j in range(1, 6)])
+        runs.append(Experiment(f"{row['model']}_{i:02}", candidate, "Task 4 penalty search.", errors))
+
+    validations = ensemble_metrics.set_index("model")["validation_rmse_min"]
+    booster = diagnostic.named_steps["model"]
+    runs.append(Experiment("XGB_EARLY_STOP", diagnostic,
+                           f"Validation-only early stopping. CV unavailable because folds lack an eval_set. "
+                           f"best_iteration={booster.best_iteration}, rounds trained="
+                           f"{booster.get_booster().num_boosted_rounds()}.",
+                           validation=validations["XGBoost"], eligible=False))
+    fixed = fixed_round_pipeline(diagnostic)
+    searches = search_experiments(train, y, folds, forest, fixed)
+    fixed_note = ("Round count comes from Task 5 training-validation early stopping. "
+                  "CV therefore includes post-selection optimism.")
+    found_fixed = False
+    found_forest = False
+    for run in searches:
+        model = run.pipeline.named_steps["model"]
+        if isinstance(model, RandomForestRegressor):
+            initial = forest.named_steps["model"]
+            if all(getattr(model, p.removeprefix("model__")) ==
+                   getattr(initial, p.removeprefix("model__")) for p in RF_GRID):
+                run.validation = validations["Random Forest"]
+                run.notes += ". Also Task 5 initial forest. Shared grid CV and Task 5 validation score."
+                found_forest = True
+        elif all(getattr(model, p.removeprefix("model__")) ==
+                 getattr(fixed.named_steps["model"], p.removeprefix("model__")) for p in XGB_SPACE):
+            run.notes += ". Also Task 5 fixed-round counterpart. " + fixed_note
+            found_fixed = True
+    assert found_forest, "Initial forest must be represented in its exhaustive grid."
+    if not found_fixed:
+        runs.append(Experiment("XGB_FIXED", fixed, fixed_note))
+    return runs + searches
+
+
+def experiment_record(run, train, y, folds, split, version) -> dict:
+    """Fill missing training evidence and encode one row in the log schema."""
+    fit, valid, y_fit, y_valid = split
+    model = run.pipeline.named_steps["model"]
+    diagnostic = run.run_id == "XGB_EARLY_STOP"
+    if isinstance(model, XGBRegressor) and not diagnostic:
+        assert model.early_stopping_rounds is None and model.callbacks is None
+    errors = run.errors
+    if errors is None and not diagnostic:
+        errors = -cross_val_score(run.pipeline, train, y, cv=folds,
+                                  scoring="neg_root_mean_squared_error", error_score="raise")
+    if errors is not None:
+        assert errors.shape == (5,) and np.isfinite(errors).all() and (errors >= 0).all()
+    val_rmse = run.validation
+    if val_rmse is None:
+        validation_fit = clone(run.pipeline).fit(fit, y_fit)
+        val_rmse = root_mean_squared_error(y_valid, validation_fit.predict(valid))
+    assert np.isfinite(val_rmse) and val_rmse >= 0
+    tree = isinstance(model, (RandomForestRegressor, XGBRegressor))
+    family = "tree" if tree else "linear"
+    if isinstance(model, DummyRegressor):
+        family = "target mean only"
+    # XGBoost defaults its missing-value sentinel to NaN, which JSON cannot encode.
+    params = model.get_params(deep=False)
+    if isinstance(model, XGBRegressor) and np.isnan(params["missing"]):
+        params["missing"] = "NaN"
+    return dict(run_id=run.run_id, model=type(model).__name__, data_version=version,
+                params_json=json.dumps({"preprocessing": family, "estimator": params},
+                                       sort_keys=True, allow_nan=False),
+                cv_rmse_mean=None if errors is None else errors.mean(),
+                cv_rmse_std=None if errors is None else errors.std(), val_rmse=val_rmse,
+                test_rmse=None, test_mae=None, test_r2=None, notes=run.notes)
+
+
+def verify_prior_report(rows: list[str]) -> None:
+    """Compare regenerated numerical tables and key summaries to the saved Tasks 1–5."""
+    if not REPORT_PATH.exists():
+        return
+    saved = REPORT_PATH.read_text(encoding="utf-8").split("## Task 6")[0]
+    prefixes = ("|", "Training rows before/after", "Linear matrix:", "Tree matrix:",
+                "Linear rank including", "The lowest unrounded", "Of ", "The initial forest",
+                "XGBoost adds trees")
+    number = r"(?<![\w.])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?"
+
+    def values(lines):
+        return [float(token.replace(",", "")) for line in lines if line.startswith(prefixes)
+                for token in re.findall(number, line)]
+
+    np.testing.assert_allclose(values("\n".join(rows).splitlines()), values(saved.splitlines()),
+                               rtol=1e-5, atol=1e-6,
+                               err_msg="Earlier ETA report metrics differ from the saved checkpoint.")
+    print("Verified Tasks 1–5 numerical tables and summaries against the saved report.")
+
+
+def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
+    """Freeze the CV winner, evaluate it once, and return evidence for later tasks."""
+    version = hashlib.sha256(Path("data/train.csv").read_bytes()).hexdigest()
+    assert re.fullmatch(r"[0-9a-f]{64}", version)
+    records = [experiment_record(run, train, y, folds, split, version) for run in runs]
+    frame = pd.DataFrame(records)
+    candidates = frame[frame.run_id.isin([r.run_id for r in runs if r.eligible])]
+    ranked = candidates.sort_values(["cv_rmse_mean", "run_id"])
+    winner = ranked.iloc[0]
+    template = next(r.pipeline for r in runs if r.run_id == winner.run_id)
+    final_pipeline = clone(template).fit(train, y)
+
+    test = pd.read_csv("data/test.csv", usecols=[*INPUTS, TARGET], skip_blank_lines=False)
+    assert len(test) == 2392 and np.isfinite(test[TARGET]).all()
+    predictions = final_pipeline.predict(test[INPUTS])
+    assert predictions.shape == (len(test),) and np.isfinite(predictions).all()
+    final = winner.to_dict()
+    final.update(run_id="FINAL", notes=f"Full-training refit of {winner.run_id}.",
+                 test_rmse=root_mean_squared_error(test[TARGET], predictions),
+                 test_mae=mean_absolute_error(test[TARGET], predictions),
+                 test_r2=r2_score(test[TARGET], predictions))
+    log = pd.DataFrame([*records, final])
+    assert list(log.columns) == LOG_COLUMNS and len(log) >= 12 and log.run_id.is_unique
+    assert log.data_version.eq(version).all() and all(isinstance(json.loads(s), dict) for s in log.params_json)
+    is_final = log.run_id.eq("FINAL")
+    test_cols = ["test_rmse", "test_mae", "test_r2"]
+    assert is_final.sum() == 1 and log.loc[~is_final, test_cols].isna().all().all()
+    assert np.isfinite(log.loc[is_final, test_cols].to_numpy(dtype=float)).all()
+    assert final["val_rmse"] == winner.val_rmse
+    LOG_PATH.parent.mkdir(exist_ok=True)
+    log.to_csv(LOG_PATH, index=False)
+
+    reduction = 100 * (1 - final["test_rmse"] / baseline_rmse)
+    passed = final["test_rmse"] <= 0.70 * baseline_rmse
+    columns = ["run_id", "model", "cv_rmse_mean", "cv_rmse_std", "val_rmse"]
+    search_best = [ranked[ranked.run_id.str.startswith(label)].iloc[0]
+                   for label in ("RF_GRID_", "XGB_RANDOM_")]
+    rows = [
+        "## Task 6 — Validation, tuning and experiment tracking", "",
+        "Every ordinary configuration uses the same five shuffled training folds (seed 42). "
+        "Imputation, encoding and scaling where applicable are fitted inside each fold. "
+        "The target-free restaurant counts follow the full-training exception in Task 2. "
+        "Each validation RMSE comes from the shared 7,654/1,914 fitting and validation split.", "",
+        f"GridSearchCV exhausts all eight forest combinations in `{RF_GRID}`. "
+        f"RandomizedSearchCV samples 20 distinct XGBoost combinations from `{XGB_SPACE}` "
+        "with seed 42. Searches run sequential fits with two estimator workers. "
+        "Early stopping requires a separate evaluation set, so all CV boosters use fixed rounds. "
+        "The counterpart using Task 5's best round count inherits that validation choice.", "",
+        "Best configuration from each search (RMSE in minutes)", "",
+        pd.DataFrame(search_best)[columns + ["params_json"]].to_markdown(index=False, floatfmt=".8g"), "",
+        "Best ordinary configuration per model family", "",
+        ranked.drop_duplicates("model")[columns].to_markdown(index=False, floatfmt=".8g"), "",
+        f"The [experiment log](../experiments/experiment_log.csv) contains {len(log)} runs "
+        f"for training-file SHA-256 `{version}`. Its columns are `{', '.join(LOG_COLUMNS)}`. "
+        "Shared configurations carry their procedure names in the notes. The baseline is a reference "
+        "and the early-stopping diagnostic has only a validation score.", "",
+        f"Selection used the lowest unrounded mean CV RMSE with run ID ordering for exact ties. "
+        f"The winner was `{winner.run_id}` with parameters `{winner.params_json}`. "
+        "Searching and ranking on the same folds can favour configurations with optimistic CV scores. "
+        "The winner was fixed and refitted on all training orders before predicting held-out ETAs.", "",
+        log.loc[is_final, columns + test_cols].to_markdown(index=False, floatfmt=".10g"), "",
+        f"Test RMSE reduction relative to the training-mean baseline: {reduction:.6f}%. "
+        f"Minimum 30% reduction: {'PASS' if passed else 'FAIL'}.", "", "Tasks 7–8 are pending.", "",
+    ]
+    print("\n".join(rows))
+    return rows, final_pipeline, predictions
 
 
 def main() -> None:
@@ -517,9 +743,17 @@ def main() -> None:
     train = pd.read_csv("data/train.csv", usecols=INPUTS, skip_blank_lines=False)
     freq_counts = train["restaurant_id"].value_counts().to_dict()
     report.extend([TASK_TWO, "", *verify_training_features(train, freq_counts), ""])
-    report.extend(run_task_three(train, train_eta, freq_counts))
-    report.extend(run_task_four(train, train_eta, freq_counts))
-    report.extend(run_task_five(train, train_eta, freq_counts))
+    folds = list(KFold(n_splits=5, shuffle=True, random_state=42).split(train))
+    split = eta_validation_split(train, train_eta)
+    three, knn = run_task_three(train, train_eta, freq_counts, folds)
+    four, penalties, reg_fits = run_task_four(train, train_eta, freq_counts, folds)
+    five, forest, diagnostic, metrics = run_task_five(train, split, freq_counts)
+    report.extend([*three, *four, *five])
+    verify_prior_report(report)
+    runs = collect_experiments(train, train_eta, freq_counts, folds, knn, penalties, reg_fits,
+                               forest, diagnostic, metrics)
+    six, final_pipeline, predictions = run_task_six(train, train_eta, folds, split, runs, baseline_rmse)
+    report.extend(six)
     REPORT_PATH.write_text("\n".join(report), encoding="utf-8")
 
 

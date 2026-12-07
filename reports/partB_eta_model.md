@@ -194,4 +194,39 @@ Each validation column is shuffled individually ten times (seed 42). The mean an
 
 Rankings can differ because impurity importance favours high-cardinality features with many possible splits, while correlated features can substitute for a shuffled column.
 
-Tasks 6–8 are pending.
+## Task 6 — Validation, tuning and experiment tracking
+
+Every ordinary configuration uses the same five shuffled training folds (seed 42). Imputation, encoding and scaling where applicable are fitted inside each fold. The target-free restaurant counts follow the full-training exception in Task 2. Each validation RMSE comes from the shared 7,654/1,914 fitting and validation split.
+
+GridSearchCV exhausts all eight forest combinations in `{'model__n_estimators': [100, 200], 'model__max_depth': [8, None], 'model__min_samples_leaf': [5, 10]}`. RandomizedSearchCV samples 20 distinct XGBoost combinations from `{'model__n_estimators': [100, 150, 200, 300], 'model__max_depth': [2, 3, 4, 5], 'model__learning_rate': [0.03, 0.05, 0.1], 'model__subsample': [0.8, 1.0], 'model__colsample_bytree': [0.8, 1.0]}` with seed 42. Searches run sequential fits with two estimator workers. Early stopping requires a separate evaluation set, so all CV boosters use fixed rounds. The counterpart using Task 5's best round count inherits that validation choice.
+
+Best configuration from each search (RMSE in minutes)
+
+| run_id        | model                 |   cv_rmse_mean |   cv_rmse_std |   val_rmse | params_json                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+|:--------------|:----------------------|---------------:|--------------:|-----------:|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| RF_GRID_06    | RandomForestRegressor |      5.8483229 |    0.16508887 |  5.7939831 | {"estimator": {"bootstrap": true, "ccp_alpha": 0.0, "criterion": "squared_error", "max_depth": null, "max_features": 1.0, "max_leaf_nodes": null, "max_samples": null, "min_impurity_decrease": 0.0, "min_samples_leaf": 5, "min_samples_split": 2, "min_weight_fraction_leaf": 0.0, "monotonic_cst": null, "n_estimators": 200, "n_jobs": 2, "oob_score": true, "random_state": 42, "verbose": 0, "warm_start": false}, "preprocessing": "tree"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| XGB_RANDOM_20 | XGBRegressor          |      5.5135404 |    0.19442482 |  5.523009  | {"estimator": {"base_score": null, "booster": null, "callbacks": null, "colsample_bylevel": null, "colsample_bynode": null, "colsample_bytree": 0.8, "device": "cpu", "early_stopping_rounds": null, "enable_categorical": true, "eval_metric": "rmse", "feature_types": null, "feature_weights": null, "gamma": null, "grow_policy": null, "importance_type": null, "interaction_constraints": null, "learning_rate": 0.1, "max_bin": null, "max_cat_threshold": null, "max_cat_to_onehot": null, "max_delta_step": null, "max_depth": 2, "max_leaves": null, "min_child_weight": null, "missing": "NaN", "monotone_constraints": null, "multi_strategy": null, "n_estimators": 200, "n_jobs": 2, "num_parallel_tree": null, "objective": "reg:squarederror", "random_state": 42, "reg_alpha": null, "reg_lambda": null, "sampling_method": null, "scale_pos_weight": null, "subsample": 0.8, "tree_method": "hist", "validate_parameters": null, "verbosity": null}, "preprocessing": "tree"} |
+
+Best ordinary configuration per model family
+
+| run_id        | model                 |   cv_rmse_mean |   cv_rmse_std |   val_rmse |
+|:--------------|:----------------------|---------------:|--------------:|-----------:|
+| Lasso_13      | Lasso                 |      5.4154821 |    0.16882446 |  5.4104091 |
+| ElasticNet_20 | ElasticNet            |      5.4195616 |    0.16837273 |  5.4214173 |
+| Ridge_06      | Ridge                 |      5.4198438 |    0.16830696 |  5.4227327 |
+| LINEAR        | LinearRegression      |      5.4198627 |    0.16828266 |  5.4230733 |
+| XGB_RANDOM_20 | XGBRegressor          |      5.5135404 |    0.19442482 |  5.523009  |
+| RF_GRID_06    | RandomForestRegressor |      5.8483229 |    0.16508887 |  5.7939831 |
+| KNN_13        | KNeighborsRegressor   |      7.528172  |    0.27228122 |  7.3536182 |
+
+The [experiment log](../experiments/experiment_log.csv) contains 75 runs for training-file SHA-256 `6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411`. Its columns are `run_id, model, data_version, params_json, cv_rmse_mean, cv_rmse_std, val_rmse, test_rmse, test_mae, test_r2, notes`. Shared configurations carry their procedure names in the notes. The baseline is a reference and the early-stopping diagnostic has only a validation score.
+
+Selection used the lowest unrounded mean CV RMSE with run ID ordering for exact ties. The winner was `Lasso_13` with parameters `{"estimator": {"alpha": 0.01778279410038923, "copy_X": true, "fit_intercept": true, "max_iter": 50000, "positive": false, "precompute": false, "random_state": null, "selection": "cyclic", "tol": 0.0001, "warm_start": false}, "preprocessing": "linear"}`. Searching and ranking on the same folds can favour configurations with optimistic CV scores. The winner was fixed and refitted on all training orders before predicting held-out ETAs.
+
+| run_id   | model   |   cv_rmse_mean |   cv_rmse_std |    val_rmse |   test_rmse |    test_mae |     test_r2 |
+|:---------|:--------|---------------:|--------------:|------------:|------------:|------------:|------------:|
+| FINAL    | Lasso   |     5.41548209 |  0.1688244608 | 5.410409121 | 5.576768139 | 4.143538454 | 0.857032612 |
+
+Test RMSE reduction relative to the training-mean baseline: 62.190439%. Minimum 30% reduction: PASS.
+
+Tasks 7–8 are pending.
