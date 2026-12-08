@@ -212,4 +212,87 @@ The selected approach is **Default logistic** (`LogisticRegression()`) with mean
 
 The absolute gap from the unrounded means is 0.01139263689. Below the winner's SD: yes. Below the runner-up's SD: yes. The numerical advantage is small relative to observed fold variation. Fold variation describes sensitivity to the split and provides no formal significance test. Selection uses the highest unrounded mean AP, with the declared candidate order breaking exact ties. Held-out test data played no role in selection.
 
-Task 12 checks passed. Tasks 13–16 remain pending.
+Task 12 checks passed.
+
+## Task 13 — Interpretable tree and pruning
+
+Both decision trees use Gini splits, seed 42 and unit observation weights. The unrestricted fit has no depth limit and permits one order per leaf. The pre-pruned fit limits growth to four levels of splits and requires at least 20 orders per leaf. Both configurations were fixed before scoring.
+
+Each checkout pipeline fitted its own median and mode imputers and full one-hot encoder on training orders. Numeric features retain their original scale. The Stage 2 availability decisions still apply, including the conditional rider workload snapshot and historical restaurant preparation-time proxy.
+
+Both models scored all 9,568 training and 2,392 held-out orders in original order. PR-AUC uses average precision on the estimated cancellation probabilities. Training AP is in-sample. Test AP is a held-out reporting figure. The signed gap is training AP minus test AP.
+
+| Tree | Training PR-AUC | Test PR-AUC | Train-test gap | Depth | Leaves | Nodes | Root orders | Features |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unrestricted | 1.00000000 | 0.08185397 | +0.91814603 | 21 | 748 | 1495 | 9,568 | 35 |
+| Pre-pruned | 0.21565486 | 0.22275452 | -0.00709966 | 4 | 15 | 29 | 9,568 | 35 |
+
+Pre-pruning changed depth from 21 to 4 and leaf count from 748 to 15. The signed gap decreased (change -0.92524569 AP units). Training AP changed by -0.78434514 and held-out AP by +0.14090055.
+
+### Root-node Gini check
+
+Gini impurity measures the mixture of classes at a node. A pure node has impurity zero. Using all original training labels, the manual value is 1 − (p0² + p1²). The check uses unrounded values, zero relative tolerance and absolute tolerance 1e-9.
+
+| Tree | Class 0 orders | Class 1 orders | p0 | p1 | Manual Gini | Root impurity | Absolute difference | Check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Unrestricted | 8,942 | 626 | 0.9345735786 | 0.0654264214 | 0.122291609574 | 0.122291609574 | 1.110e-16 | PASS |
+| Pre-pruned | 8,942 | 626 | 0.9345735786 | 0.0654264214 | 0.122291609574 | 0.122291609574 | 1.110e-16 | PASS |
+
+### Complete pre-pruned rules
+
+Numeric thresholds use each feature's units after imputation. One-hot splits test category indicators. Leaf weights count training orders of classes 0 and 1 respectively. Thresholds are rounded only for display. These rules describe fitted decisions and carry no causal interpretation.
+
+```text
+|--- numeric__distance_km <= 8.265000
+|   |--- categorical__payment_mode_cod <= 0.500000
+|   |   |--- numeric__order_value_inr <= 1073.500000
+|   |   |   |--- numeric__rider_load <= 2.500000
+|   |   |   |   |--- weights: [3617.000000, 61.000000] class: 0
+|   |   |   |--- numeric__rider_load >  2.500000
+|   |   |   |   |--- weights: [1564.000000, 82.000000] class: 0
+|   |   |--- numeric__order_value_inr >  1073.500000
+|   |   |   |--- numeric__rider_load <= 3.500000
+|   |   |   |   |--- weights: [1423.000000, 92.000000] class: 0
+|   |   |   |--- numeric__rider_load >  3.500000
+|   |   |   |   |--- weights: [220.000000, 44.000000] class: 0
+|   |--- categorical__payment_mode_cod >  0.500000
+|   |   |--- numeric__rider_load <= 4.500000
+|   |   |   |--- numeric__order_value_inr <= 1150.000000
+|   |   |   |   |--- weights: [1181.000000, 102.000000] class: 0
+|   |   |   |--- numeric__order_value_inr >  1150.000000
+|   |   |   |   |--- weights: [232.000000, 64.000000] class: 0
+|   |   |--- numeric__rider_load >  4.500000
+|   |   |   |--- numeric__order_value_inr <= 829.500000
+|   |   |   |   |--- weights: [38.000000, 15.000000] class: 0
+|   |   |   |--- numeric__order_value_inr >  829.500000
+|   |   |   |   |--- weights: [17.000000, 22.000000] class: 1
+|--- numeric__distance_km >  8.265000
+|   |--- numeric__rider_load <= 2.500000
+|   |   |--- categorical__payment_mode_cod <= 0.500000
+|   |   |   |--- numeric__order_value_inr <= 1013.500000
+|   |   |   |   |--- weights: [285.000000, 22.000000] class: 0
+|   |   |   |--- numeric__order_value_inr >  1013.500000
+|   |   |   |   |--- weights: [104.000000, 23.000000] class: 0
+|   |   |--- categorical__payment_mode_cod >  0.500000
+|   |   |   |--- numeric__order_value_inr <= 586.000000
+|   |   |   |   |--- weights: [41.000000, 6.000000] class: 0
+|   |   |   |--- numeric__order_value_inr >  586.000000
+|   |   |   |   |--- weights: [34.000000, 18.000000] class: 0
+|   |--- numeric__rider_load >  2.500000
+|   |   |--- categorical__weather_heavy_rain <= 0.500000
+|   |   |   |--- numeric__order_value_inr <= 290.500000
+|   |   |   |   |--- weights: [33.000000, 1.000000] class: 0
+|   |   |   |--- numeric__order_value_inr >  290.500000
+|   |   |   |   |--- weights: [144.000000, 60.000000] class: 0
+|   |   |--- categorical__weather_heavy_rain >  0.500000
+|   |   |   |--- weights: [9.000000, 14.000000] class: 1
+```
+
+### Example checkout decisions
+
+- When distance km is at most 8.265000 and payment mode differs from cod and order value inr is at most 1073.500000 and rider load is at most 2.500000, the tree leaves the order unflagged. This leaf contains 3,678 training orders.
+- When distance km exceeds 8.265000 and rider load exceeds 2.500000 and weather equals heavy rain, the tree flags the order for cancellation risk. This leaf contains 23 training orders.
+
+Task 12's training-CV selection remains **Default logistic**. The trees serve only this interpretability exercise.
+
+Task 13 checks passed. Tasks 14–16 remain pending.

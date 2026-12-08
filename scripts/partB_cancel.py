@@ -1,4 +1,4 @@
-"""Run cancellation-risk Tasks 9–12 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–13 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
@@ -20,6 +20,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer
+from sklearn.tree import DecisionTreeClassifier, export_text
 from sklearn.utils.class_weight import compute_class_weight
 from xgboost import XGBClassifier
 
@@ -615,12 +616,160 @@ def cancellation_cv_report(result: CancellationCV) -> list[str]:
         f"{interpretation} Fold variation describes sensitivity to the split and provides no formal "
         "significance test. Selection uses the highest unrounded mean AP, with the declared candidate "
         "order breaking exact ties. Held-out test data played no role in selection.", "",
-        "Task 12 checks passed. Tasks 13–16 remain pending.", "",
+        "Task 12 checks passed.", "",
+    ]
+
+
+def fit_audit_tree(inputs: pd.DataFrame, labels: pd.Series, counts: dict,
+                   max_depth: int | None, min_leaf: int) -> Pipeline:
+    """Fit a separate unweighted Gini tree on the original checkout rows and check its structure."""
+    pd.testing.assert_index_equal(inputs.index, labels.index)
+    assert list(inputs) == INPUTS and inputs.index.is_unique
+    pipeline = make_feature_pipeline(counts, "tree")
+    first = pipeline.steps[0][1]
+    assert isinstance(first, FunctionTransformer) and first.func is build_features
+    assert first.kw_args == {"freq_counts": counts}
+    model = DecisionTreeClassifier(criterion="gini", max_depth=max_depth,
+                                   min_samples_leaf=min_leaf, random_state=42)
+    pipeline.steps.append(("model", model))
+    pipeline.fit(inputs, labels)
+
+    prep = pipeline.named_steps["preprocess"]
+    assert list(prep.feature_names_in_) == NUMERIC + CATEGORICAL
+    numeric = prep.named_transformers_["numeric"].named_steps
+    categorical = prep.named_transformers_["categorical"].named_steps
+    assert list(numeric) == ["impute"] and numeric["impute"].strategy == "median"
+    assert categorical["impute"].strategy == "most_frequent"
+    assert categorical["encode"].drop is None and categorical["encode"].handle_unknown == "ignore"
+    width = len(prep.get_feature_names_out())
+    assert width == 35, f"Expected 35 full-training tree features, found {width}."
+    assert model.n_features_in_ == width and model.criterion == "gini" and model.class_weight is None
+    tree = model.tree_
+    assert tree.n_node_samples[0] == len(labels), "The root must contain every training order."
+    leaf_sizes = tree.n_node_samples[tree.children_left == tree.children_right]
+    assert len(leaf_sizes) == model.get_n_leaves() and leaf_sizes.min() >= min_leaf
+    assert max_depth is None or model.get_depth() <= max_depth
+    return pipeline
+
+
+def pruned_path_examples(model: DecisionTreeClassifier, names: list[str]) -> list[str]:
+    """Translate the leftmost and rightmost complete paths, chosen without using test outcomes."""
+    tree = model.tree_
+    examples = []
+    for go_left in (True, False):
+        node = 0
+        conditions = []
+        while tree.children_left[node] != tree.children_right[node]:
+            family, feature = names[tree.feature[node]].split("__", 1)
+            threshold = tree.threshold[node]
+            if family == "categorical":
+                # A full one-hot indicator can only split between zero and one.
+                assert 0 <= threshold < 1
+                field = next(col for col in CATEGORICAL if feature.startswith(col + "_"))
+                category = feature.removeprefix(field + "_").replace("_", " ")
+                relation = "differs from" if go_left else "equals"
+                condition = f"{field.replace('_', ' ')} {relation} {category}"
+            else:
+                relation = "is at most" if go_left else "exceeds"
+                condition = f"{feature.replace('_', ' ')} {relation} {threshold:.6f}"
+            conditions.append(condition)
+            node = tree.children_left[node] if go_left else tree.children_right[node]
+        label = model.classes_[np.argmax(tree.value[node, 0])]
+        decision = "flags the order for cancellation risk" if label == 1 else "leaves the order unflagged"
+        context = "When " + " and ".join(conditions) if conditions else "For every order"
+        examples.append(f"- {context}, the tree {decision}. This leaf contains {tree.n_node_samples[node]:,} training orders.")
+        if not conditions:
+            examples.append("The fitted tree has one leaf, so only one distinct path exists.")
+            break
+    return examples
+
+
+def tree_pruning_report(train: pd.DataFrame, test: pd.DataFrame, train_labels: pd.Series,
+                        test_labels: pd.Series, counts: dict, cv_winner: str) -> list[str]:
+    """Compare two prespecified fits, reconcile their root impurities and export the complete shallow tree."""
+    assert list(test) == INPUTS
+    # Finish both training-only fits before scoring either on the held-out partition.
+    unrestricted = fit_audit_tree(train, train_labels, counts, max_depth=None, min_leaf=1)
+    pruned = fit_audit_tree(train, train_labels, counts, max_depth=4, min_leaf=20)
+    prep = pruned.named_steps["preprocess"]
+    assert prep is not unrestricted.named_steps["preprocess"]
+    names = prep.get_feature_names_out().tolist()
+    np.testing.assert_array_equal(names, unrestricted.named_steps["preprocess"].get_feature_names_out())
+    print(f"Task 13 fitted features for both trees ({len(names)}): {', '.join(names)}")
+    balance = summarize_classes(train_labels)
+    p0, p1 = balance.negative_rate, balance.positive_rate
+    np.testing.assert_allclose(p0 + p1, 1, rtol=0, atol=1e-12)
+    manual_gini = 1.0 - (p0 ** 2 + p1 ** 2)
+    comparison = [
+        "| Tree | Training PR-AUC | Test PR-AUC | Train-test gap | Depth | Leaves | Nodes | Root orders | Features |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    impurities = [
+        "| Tree | Class 0 orders | Class 1 orders | p0 | p1 | Manual Gini | Root impurity | Absolute difference | Check |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    scores = {}
+    for name, pipeline in (("Unrestricted", unrestricted), ("Pre-pruned", pruned)):
+        model = pipeline.named_steps["model"]
+        library_gini = model.tree_.impurity[0]
+        np.testing.assert_allclose(manual_gini, library_gini, rtol=0, atol=1e-9,
+                                   err_msg=f"{name} root Gini differs from the training-label calculation.")
+        impurities.append(f"| {name} | {balance.negative:,} | {balance.positive:,} | {p0:.10f} | {p1:.10f} "
+                          f"| {manual_gini:.12f} | {library_gini:.12f} | {abs(manual_gini - library_gini):.3e} | PASS |")
+        train_prob = predict_checkout_classes(pipeline, train, train_labels)["P(1)"]
+        test_prob = predict_checkout_classes(pipeline, test, test_labels)["P(1)"]
+        train_ap = average_precision_score(train_labels, train_prob, pos_label=1)
+        test_ap = average_precision_score(test_labels, test_prob, pos_label=1)
+        assert 0 <= train_ap <= 1 and 0 <= test_ap <= 1
+        gap = train_ap - test_ap
+        scores[name] = (train_ap, test_ap, gap)
+        comparison.append(f"| {name} | {train_ap:.8f} | {test_ap:.8f} | {gap:+.8f} | {model.get_depth()} "
+                          f"| {model.get_n_leaves()} | {model.tree_.node_count} | {model.tree_.n_node_samples[0]:,} "
+                          f"| {model.n_features_in_} |")
+
+    train_change, test_change, gap_change = np.subtract(scores["Pre-pruned"], scores["Unrestricted"])
+    gap_direction = "decreased" if gap_change < 0 else "increased" if gap_change > 0 else "stayed constant"
+    shallow, deep = pruned.named_steps["model"], unrestricted.named_steps["model"]
+    assert shallow.get_depth() <= 4 and len(names) == shallow.n_features_in_
+    rules = export_text(shallow, feature_names=names, max_depth=4, decimals=6, show_weights=True)
+    assert rules.count("class:") == shallow.get_n_leaves(), "Expected the text to include every pruned leaf."
+    return [
+        "## Task 13 — Interpretable tree and pruning", "",
+        "Both decision trees use Gini splits, seed 42 and unit observation weights. The unrestricted "
+        "fit has no depth limit and permits one order per leaf. The pre-pruned fit limits growth to four "
+        "levels of splits and requires at least 20 orders per leaf. Both configurations were fixed before scoring.", "",
+        "Each checkout pipeline fitted its own median and mode imputers and full one-hot encoder on training "
+        "orders. Numeric features retain their original scale. The Stage 2 availability decisions still apply, "
+        "including the conditional rider workload snapshot and historical restaurant preparation-time proxy.", "",
+        f"Both models scored all {len(train):,} training and {len(test):,} held-out orders in original order. "
+        "PR-AUC uses average precision on the estimated cancellation probabilities. Training AP is in-sample. "
+        "Test AP is a held-out reporting figure. The signed gap is training AP minus test AP.", "",
+        *comparison, "",
+        f"Pre-pruning changed depth from {deep.get_depth()} to {shallow.get_depth()} and leaf count from "
+        f"{deep.get_n_leaves()} to {shallow.get_n_leaves()}. The signed gap {gap_direction} "
+        f"(change {gap_change:+.8f} AP units). Training AP changed by {train_change:+.8f} and held-out AP "
+        f"by {test_change:+.8f}.",
+        *(["The smaller gap comes from a fall in training AP while held-out AP did not increase."]
+          if gap_change < 0 and train_change < 0 and test_change <= 0 else []), "",
+        "### Root-node Gini check", "",
+        "Gini impurity measures the mixture of classes at a node. A pure node has impurity zero. "
+        "Using all original training labels, the manual value is 1 − (p0² + p1²). The check uses "
+        "unrounded values, zero relative tolerance and absolute tolerance 1e-9.", "",
+        *impurities, "",
+        "### Complete pre-pruned rules", "",
+        "Numeric thresholds use each feature's units after imputation. One-hot splits test category "
+        "indicators. Leaf weights count training orders of classes 0 and 1 respectively. Thresholds "
+        "are rounded only for display. These rules describe fitted decisions and carry no causal interpretation.", "",
+        "```text", rules.rstrip(), "```", "",
+        "### Example checkout decisions", "",
+        *pruned_path_examples(shallow, names), "",
+        f"Task 12's training-CV selection remains **{cv_winner}**. The trees serve only this interpretability exercise.", "",
+        "Task 13 checks passed. Tasks 14–16 remain pending.", "",
     ]
 
 
 def main() -> None:
-    """Regenerate the cancellation baselines, diagnostic, logistic reports and training CV comparison."""
+    """Regenerate the cancellation report through the tree interpretability exercise."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -693,6 +842,14 @@ def main() -> None:
                                         train, test, freq_counts))
     cv_result = compare_training_candidates(checkout_inputs(train_orders), train, freq_counts)
     rows.extend(cancellation_cv_report(cv_result))
+    # Compare regenerated means with the verified Task 12 checkpoint at its published precision.
+    assert cv_result.winner == DEFAULT_LR and cv_result.ranking.index[1] == SMOTE_LR
+    np.testing.assert_allclose(cv_result.ranking.loc[list(CV_APPROACHES), "Mean AP"],
+                               [0.26417655, 0.25247827, 0.25278391, 0.24415806, 0.25195348],
+                               rtol=0, atol=0.5e-8, err_msg="Task 12 mean AP checkpoint differs.")
+    print("Regenerated Task 12 winner, runner-up and five mean AP values match the verified checkpoint.")
+    rows.extend(tree_pruning_report(checkout_inputs(train_orders), checkout_inputs(test_orders),
+                                    train, test, freq_counts, cv_result.winner))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
