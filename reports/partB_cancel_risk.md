@@ -142,4 +142,74 @@ Precision is the share of alerts that are cancellations, TP / (TP + FP). Recall 
 
 The held-out figures serve only for reporting. Task 12 will compare legitimate approaches by mean average precision in stratified five-fold cross-validation on training orders only. The leaky Task 10 diagnostic is ineligible.
 
-Task 11 checks passed. Tasks 12–16 remain pending.
+Task 11 checks passed.
+
+## Task 12 — Resampling inside the validation loop
+
+All five configurations used the same five shuffled, stratified folds of the original training partition (seed 42). Each order contributed one validation prediction per approach. The only full-training feature statistic is the target-independent restaurant frequency dictionary permitted by the assignment. The shared checkout allowlist and rider workload assumption from Task 10 apply.
+
+### Folds and positive-class weights
+
+|   Fold |   Fit rows |   Fit 0 |   Fit 1 |   Validation rows |   Validation 0 |   Validation 1 |   XGB weight |
+|-------:|-----------:|--------:|--------:|------------------:|---------------:|---------------:|-------------:|
+|      1 |       7654 |    7153 |     501 |              1914 |           1789 |            125 |  14.27744511 |
+|      2 |       7654 |    7153 |     501 |              1914 |           1789 |            125 |  14.27744511 |
+|      3 |       7654 |    7154 |     500 |              1914 |           1788 |            126 |  14.30800000 |
+|      4 |       7655 |    7154 |     501 |              1913 |           1788 |            125 |  14.27944112 |
+|      5 |       7655 |    7154 |     501 |              1913 |           1788 |            125 |  14.27944112 |
+
+Each XGBoost fit used its own fitting-fold ratio shown above. The full-training reference ratio for a subsequent refit is 14.28434505. Balanced logistic regression and the forest learn inverse-frequency weights from each fit's labels.
+
+### Prespecified candidates
+
+| Approach | Configuration (remaining settings use library defaults) |
+| --- | --- |
+| Default logistic | `LogisticRegression()` |
+| Balanced logistic | `LogisticRegression(class_weight="balanced")` |
+| SMOTE logistic | `SMOTE {'sampling_strategy': 'auto', 'random_state': 42, 'k_neighbors': 5}, then LogisticRegression()` |
+| Balanced random forest | `RandomForestClassifier {'n_estimators': 200, 'max_depth': 8, 'min_samples_leaf': 5, 'class_weight': 'balanced', 'random_state': 42, 'n_jobs': 2}` |
+| Weighted XGBoost | `XGBClassifier {'n_estimators': 200, 'max_depth': 3, 'learning_rate': 0.1, 'objective': 'binary:logistic', 'eval_metric': 'logloss', 'tree_method': 'hist', 'device': 'cpu', 'random_state': 42, 'n_jobs': 2}, scale_pos_weight = fitting negatives / positives` |
+
+Each fit starts with the shared feature builder. Fold-fitted numeric medians and categorical modes handle missing values. Logistic fits standardise numeric columns and omit the first one-hot category. Trees use unscaled numeric features and full one-hot encoding. Both ignore unknown categories. Forest depth and leaf size bound complexity. The two tree ensembles use two CPU workers and folds run sequentially. The comparison uses fixed settings throughout.
+
+### SMOTE evidence
+
+The imbalanced-learn pipeline runs FunctionTransformer → ColumnTransformer → SMOTE → LogisticRegression. During fit, the sampler operates on the numeric preprocessor output. The fitted neighbour counts match the original fitting-fold minority counts. The requested additions come from the fitted `sampling_strategy_`; the expected resampled counts are inferred from that strategy. Validation retains the original order IDs, labels and number of predictions.
+
+|   Fold |   Fit 0 |   Fit 1 |   Neighbour fit rows |   Requested synthetic 1 |   Expected fit 0 |   Expected fit 1 |   Validation rows |   Validation 1 |   Predictions |
+|-------:|--------:|--------:|---------------------:|------------------------:|-----------------:|-----------------:|------------------:|---------------:|--------------:|
+|      1 |    7153 |     501 |                  501 |                    6652 |             7153 |             7153 |              1914 |            125 |          1914 |
+|      2 |    7153 |     501 |                  501 |                    6652 |             7153 |             7153 |              1914 |            125 |          1914 |
+|      3 |    7154 |     500 |                  500 |                    6654 |             7154 |             7154 |              1914 |            126 |          1914 |
+|      4 |    7154 |     501 |                  501 |                    6653 |             7154 |             7154 |              1913 |            125 |          1913 |
+|      5 |    7154 |     501 |                  501 |                    6653 |             7154 |             7154 |              1913 |            125 |          1913 |
+
+SMOTE interpolates between nearby minority-class vectors only during training. Fractional one-hot indicators and combinations of derived features can describe orders that could never occur.
+
+### Validation metrics and selection
+
+Precision, recall and F1 use each estimator's class decisions. PR-AUC is average precision (AP) and ROC-AUC uses the same class-1 probabilities. The table reports arithmetic means over folds and the population SD of the five fold AP values (ddof=0).
+
+| Approach               |   Mean Precision |   Mean Recall |    Mean F1 |   Mean PR-AUC (AP) |   AP fold SD |   Mean ROC-AUC |
+|:-----------------------|-----------------:|--------------:|-----------:|-------------------:|-------------:|---------------:|
+| Default logistic       |       0.51354067 |    0.05108571 | 0.09247509 |         0.26417655 |   0.03557745 |     0.77922052 |
+| SMOTE logistic         |       0.15449144 |    0.68695873 | 0.25218948 |         0.25278391 |   0.03046831 |     0.77519864 |
+| Balanced logistic      |       0.15251521 |    0.68535873 | 0.24942391 |         0.25247827 |   0.02943602 |     0.77688816 |
+| Weighted XGBoost       |       0.17000406 |    0.57676190 | 0.26239492 |         0.25195348 |   0.03090094 |     0.76654963 |
+| Balanced random forest |       0.23155093 |    0.41064127 | 0.29566981 |         0.24415806 |   0.02824822 |     0.77144610 |
+
+Average precision by validation fold
+
+| Approach               |          1 |          2 |          3 |          4 |          5 |
+|:-----------------------|-----------:|-----------:|-----------:|-----------:|-----------:|
+| Default logistic       | 0.31244767 | 0.28813811 | 0.23805251 | 0.27009675 | 0.21214770 |
+| SMOTE logistic         | 0.27867450 | 0.28551182 | 0.22332242 | 0.26655243 | 0.20985839 |
+| Balanced logistic      | 0.27489433 | 0.28740086 | 0.22594155 | 0.26383317 | 0.21032145 |
+| Weighted XGBoost       | 0.27358066 | 0.28999357 | 0.21697349 | 0.26540933 | 0.21381036 |
+| Balanced random forest | 0.27166792 | 0.27333792 | 0.22466465 | 0.25115070 | 0.19996911 |
+
+The selected approach is **Default logistic** (`LogisticRegression()`) with mean AP 0.2641765495 and fold SD 0.0355774461. The runner-up is **SMOTE logistic** with mean AP 0.2527839126 and fold SD 0.0304683126.
+
+The absolute gap from the unrounded means is 0.01139263689. Below the winner's SD: yes. Below the runner-up's SD: yes. The numerical advantage is small relative to observed fold variation. Fold variation describes sensitivity to the split and provides no formal significance test. Selection uses the highest unrounded mean AP, with the declared candidate order breaking exact ties. Held-out test data played no role in selection.
+
+Task 12 checks passed. Tasks 13–16 remain pending.

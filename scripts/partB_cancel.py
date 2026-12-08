@@ -1,4 +1,4 @@
-"""Run cancellation-risk Tasks 9–11 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–12 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
@@ -7,16 +7,21 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from imblearn.over_sampling import SMOTE
+from imblearn.pipeline import Pipeline as ImbalancedPipeline
 from sklearn.dummy import DummyClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score, average_precision_score, confusion_matrix, f1_score, precision_score,
     recall_score, roc_auc_score,
 )
+from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer
 from sklearn.utils.class_weight import compute_class_weight
+from xgboost import XGBClassifier
 
 from src.features import CATEGORICAL, INPUTS, NUMERIC, build_features, make_feature_pipeline
 
@@ -267,11 +272,15 @@ def predict_checkout_classes(pipeline: Pipeline, inputs: pd.DataFrame, labels: p
     assert predicted.shape == (len(labels),) and np.isin(predicted, [0, 1]).all()
     assert probabilities.shape == (len(labels), 2) and np.isfinite(probabilities).all()
     assert ((0 <= probabilities) & (probabilities <= 1)).all()
-    np.testing.assert_allclose(probabilities.sum(axis=1), 1, rtol=0, atol=1e-12)
+    # Tree boosters can return float32 scores; preserve the original float64 check for logistic fits.
+    tolerance = max(1e-12, np.finfo(probabilities.dtype).eps)
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1, rtol=0, atol=tolerance)
+    np.testing.assert_array_equal(classes, [0, 1])
     # Class-labelled columns explicitly map predict_proba's order to cancellation labels.
     by_class = pd.DataFrame(probabilities, index=inputs.index, columns=classes)
     # Binary logistic regression breaks an exact tie in favour of classes_[0].
-    np.testing.assert_array_equal(predicted, np.where(by_class[1] > 0.5, 1, classes[0]))
+    if isinstance(pipeline.named_steps["model"], LogisticRegression):
+        np.testing.assert_array_equal(predicted, np.where(by_class[1] > 0.5, 1, classes[0]))
     return pd.DataFrame({"P(0)": by_class[0], "P(1)": by_class[1], "Predicted": predicted},
                         index=inputs.index)
 
@@ -363,6 +372,10 @@ def run_logistic_comparison(train: pd.DataFrame, test: pd.DataFrame, train_label
     comparison = pd.DataFrame(summary, columns=["Model", "Threshold", "TN", "FP", "FN", "TP",
                                                 "Precision", "Recall", "F1"]).set_index("Model")
     change = comparison.loc["Balanced"] - comparison.loc["Default"]
+    np.testing.assert_array_equal(comparison.loc[["Default", "Balanced"], ["TN", "FP", "FN", "TP"]],
+                                  [[2228, 7, 144, 13], [1650, 585, 43, 114]],
+                                  err_msg="Task 11 differs from the verified confusion matrices.")
+    print("Regenerated Task 11 confusion matrices match the verified checkpoint.")
     rows.extend([
         "### Comparison at the fixed threshold", "",
         comparison.to_markdown(floatfmt=".6f"), "",
@@ -382,13 +395,232 @@ def run_logistic_comparison(train: pd.DataFrame, test: pd.DataFrame, train_label
         "The held-out figures serve only for reporting. Task 12 will compare legitimate approaches "
         "by mean average precision in stratified five-fold cross-validation on training orders only. "
         "The leaky Task 10 diagnostic is ineligible.", "",
-        "Task 11 checks passed. Tasks 12–16 remain pending.", "",
+        "Task 11 checks passed.", "",
     ])
     return rows
 
 
+DEFAULT_LR = "Default logistic"
+BALANCED_LR = "Balanced logistic"
+SMOTE_LR = "SMOTE logistic"
+FOREST = "Balanced random forest"
+BOOSTER = "Weighted XGBoost"
+CV_APPROACHES = (DEFAULT_LR, BALANCED_LR, SMOTE_LR, FOREST, BOOSTER)
+FOREST_SETTINGS = dict(n_estimators=200, max_depth=8, min_samples_leaf=5, class_weight="balanced",
+                       random_state=42, n_jobs=2)
+BOOSTER_SETTINGS = dict(n_estimators=200, max_depth=3, learning_rate=0.1, objective="binary:logistic",
+                        eval_metric="logloss", tree_method="hist", device="cpu", random_state=42, n_jobs=2)
+SMOTE_SETTINGS = dict(sampling_strategy="auto", random_state=42, k_neighbors=5)
+
+
+@dataclass
+class CancellationCV:
+    """The winner keys the candidate factory. Positions and OOF scores refer to original train order."""
+    winner: str
+    folds: list[tuple[np.ndarray, np.ndarray]]
+    fold_counts: pd.DataFrame
+    sampler_audit: pd.DataFrame
+    metrics: pd.DataFrame
+    ranking: pd.DataFrame
+    oof_probabilities: pd.DataFrame
+
+
+def make_cancel_candidate(approach: str, freq_counts: dict, fit_labels: pd.Series) -> Pipeline:
+    """Return an unfitted checkout pipeline using only the labels available for this fit."""
+    tree = approach in (FOREST, BOOSTER)
+    prefix = make_feature_pipeline(freq_counts, "tree" if tree else "linear")
+    first = prefix.steps[0][1]
+    assert isinstance(first, FunctionTransformer) and first.func is build_features
+    assert first.kw_args == {"freq_counts": freq_counts}
+    if approach == FOREST:
+        model = RandomForestClassifier(**FOREST_SETTINGS)
+    elif approach == BOOSTER:
+        balance = summarize_classes(fit_labels)
+        model = XGBClassifier(**BOOSTER_SETTINGS, scale_pos_weight=balance.negative / balance.positive)
+    elif approach == BALANCED_LR:
+        model = LogisticRegression(class_weight="balanced")
+    elif approach in (DEFAULT_LR, SMOTE_LR):
+        model = LogisticRegression()
+    else:
+        raise ValueError(f"Unknown cancellation approach: {approach}")
+    if approach == SMOTE_LR:
+        return ImbalancedPipeline([*prefix.steps, ("smote", SMOTE(**SMOTE_SETTINGS)), ("model", model)])
+    prefix.steps.append(("model", model))
+    return prefix
+
+
+def stratified_training_folds(inputs: pd.DataFrame, labels: pd.Series) -> tuple[list, pd.DataFrame]:
+    """Materialize positions once and reconcile fold coverage and per-class allocations."""
+    pd.testing.assert_index_equal(inputs.index, labels.index)
+    assert list(inputs) == INPUTS and labels.index.is_unique
+    split = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    folds = list(split.split(inputs, labels))
+    assert len(folds) == 5
+    positions = np.arange(len(labels))
+    records = []
+    for number, (fit, valid) in enumerate(folds, start=1):
+        # Exact partition equality also rules out repeated or overlapping positions.
+        np.testing.assert_array_equal(np.sort(np.concatenate([fit, valid])), positions)
+        fitting = summarize_classes(labels.iloc[fit])
+        validation = summarize_classes(labels.iloc[valid])
+        assert min(fitting.positive, fitting.negative, validation.positive, validation.negative) > 0
+        records.append((number, fitting.total, fitting.negative, fitting.positive,
+                        validation.total, validation.negative, validation.positive))
+    np.testing.assert_array_equal(np.sort(np.concatenate([valid for _, valid in folds])), positions)
+    counts = pd.DataFrame(records, columns=["Fold", "Fit rows", "Fit 0", "Fit 1", "Validation rows",
+                                            "Validation 0", "Validation 1"]).set_index("Fold")
+    for column in ("Validation 0", "Validation 1"):
+        assert counts[column].max() - counts[column].min() <= 1, "Unbalanced stratified fold allocations."
+    return folds, counts
+
+
+def smote_fold_evidence(pipeline: ImbalancedPipeline, fit_labels: pd.Series,
+                        validation: pd.Series, decisions: pd.DataFrame) -> dict:
+    """Inspect the sampler already fitted by the pipeline, without generating any further rows."""
+    assert isinstance(pipeline, ImbalancedPipeline)
+    assert list(pipeline.named_steps) == ["features", "preprocess", "smote", "model"]
+    sampler = pipeline.named_steps["smote"]
+    assert isinstance(sampler, SMOTE)
+    fit = summarize_classes(fit_labels)
+    assert sampler.sampling_strategy_ == {1: fit.negative - fit.positive}
+    generated = int(sampler.sampling_strategy_[1])
+    neighbours = sampler.nn_k_.n_samples_fit_
+    assert neighbours == fit.positive
+    pd.testing.assert_index_equal(decisions.index, validation.index)
+    return {"Fit 0": fit.negative, "Fit 1": fit.positive, "Neighbour fit rows": neighbours,
+            "Requested synthetic 1": generated, "Expected fit 0": fit.negative,
+            "Expected fit 1": fit.positive + generated, "Validation rows": len(validation),
+            "Validation 1": int(validation.sum()), "Predictions": len(decisions)}
+
+
+def compare_training_candidates(inputs: pd.DataFrame, labels: pd.Series, freq_counts: dict) -> CancellationCV:
+    """Fit each candidate once per shared fold and retain validation predictions by order ID."""
+    folds, counts = stratified_training_folds(inputs, labels)
+    assert len(freq_counts) == 240 and sum(freq_counts.values()) == len(labels)
+    oof = pd.DataFrame(np.nan, index=labels.index, columns=list(CV_APPROACHES))
+    records, sampler_rows = [], []
+    for number, (fit, valid) in enumerate(folds, start=1):
+        x_fit, y_fit = inputs.iloc[fit], labels.iloc[fit]
+        x_valid, y_valid = inputs.iloc[valid], labels.iloc[valid]
+        pd.testing.assert_index_equal(x_fit.index, y_fit.index)
+        original_validation = y_valid.copy()
+        for approach in CV_APPROACHES:
+            pipeline = make_cancel_candidate(approach, freq_counts, y_fit)
+            print(f"Task 12 fold {number}/{len(folds)} — fitting {approach}", flush=True)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", ConvergenceWarning)
+                # Order-ID alignment was checked above. SMOTE receives matrix features and array labels.
+                pipeline.fit(x_fit, y_fit.to_numpy())
+            prep = pipeline.named_steps["preprocess"]
+            assert list(prep.feature_names_in_) == NUMERIC + CATEGORICAL
+            numeric = prep.named_transformers_["numeric"]
+            categorical = prep.named_transformers_["categorical"]
+            encoder = categorical.named_steps["encode"]
+            assert numeric.named_steps["impute"].strategy == "median"
+            assert categorical.named_steps["impute"].strategy == "most_frequent" and encoder.handle_unknown == "ignore"
+            if approach in (FOREST, BOOSTER):
+                assert "scale" not in numeric.named_steps and encoder.drop is None
+            else:
+                assert numeric.named_steps["scale"].n_samples_seen_ == len(fit) and encoder.drop == "first"
+            decisions = predict_checkout_classes(pipeline, x_valid, y_valid)
+            pd.testing.assert_series_equal(y_valid, original_validation)
+            _, evidence = evaluate_binary(y_valid, decisions["Predicted"])
+            scores = decisions["P(1)"]
+            oof.loc[scores.index, approach] = scores
+            fold_metrics = evidence.set_index("Metric")["Library"].to_dict()
+            fold_metrics["AP"] = average_precision_score(y_valid, scores, pos_label=1)
+            fold_metrics["ROC-AUC"] = roc_auc_score(y_valid, scores)
+            values = np.array(list(fold_metrics.values()))
+            assert np.isfinite(values).all() and ((values >= 0) & (values <= 1)).all()
+            records.append({"Fold": number, "Approach": approach, **fold_metrics})
+            if approach == SMOTE_LR:
+                sampler_rows.append({"Fold": number, **smote_fold_evidence(pipeline, y_fit, y_valid, decisions)})
+            if approach == BOOSTER:
+                ratio = pipeline.named_steps["model"].get_params()["scale_pos_weight"]
+                assert ratio == counts.at[number, "Fit 0"] / counts.at[number, "Fit 1"]
+                counts.loc[number, "XGB weight"] = ratio
+
+    metrics = pd.DataFrame(records).set_index(["Approach", "Fold"])
+    expected = pd.MultiIndex.from_product([CV_APPROACHES, range(1, 6)], names=metrics.index.names)
+    pd.testing.assert_index_equal(metrics.sort_index().index, expected.sort_values())
+    assert len(metrics) == 25 and np.isfinite(oof.to_numpy()).all()
+    sampler_audit = pd.DataFrame(sampler_rows).set_index("Fold")
+    pd.testing.assert_index_equal(sampler_audit.index, counts.index)
+    grouped = metrics.groupby(level="Approach")
+    ranking = grouped.mean().rename(columns=lambda metric: f"Mean {metric}")
+    ranking["AP fold SD"] = grouped["AP"].agg(lambda ap: np.std(ap.to_numpy(), ddof=0))
+    ranking = ranking[["Mean Precision", "Mean Recall", "Mean F1", "Mean AP", "AP fold SD", "Mean ROC-AUC"]]
+    # A stable sort preserves the declared A–E order only when unrounded means are exactly equal.
+    ranking = ranking.reindex(list(CV_APPROACHES)).sort_values("Mean AP", ascending=False, kind="stable")
+    return CancellationCV(ranking.index[0], folds, counts, sampler_audit, metrics, ranking, oof)
+
+
+def cancellation_cv_report(result: CancellationCV) -> list[str]:
+    """Render the fold audit and assess the top two unrounded AP means against both fold SDs."""
+    ranking = result.ranking
+    best, second = ranking.iloc[0], ranking.iloc[1]
+    gap = abs(best["Mean AP"] - second["Mean AP"])
+    near_best, near_second = gap < best["AP fold SD"], gap < second["AP fold SD"]
+    interpretation = ("The numerical advantage is small relative to observed fold variation."
+                      if near_best or near_second else "The gap reaches or exceeds both observed fold SDs.")
+    # The five disjoint validation folds partition the original training set.
+    full_ratio = result.fold_counts["Validation 0"].sum() / result.fold_counts["Validation 1"].sum()
+    fold_ap = result.metrics["AP"].unstack("Fold").loc[ranking.index]
+    configs = {
+        DEFAULT_LR: "LogisticRegression()",
+        BALANCED_LR: 'LogisticRegression(class_weight="balanced")',
+        SMOTE_LR: f"SMOTE {SMOTE_SETTINGS}, then LogisticRegression()",
+        FOREST: f"RandomForestClassifier {FOREST_SETTINGS}",
+        BOOSTER: f"XGBClassifier {BOOSTER_SETTINGS}, scale_pos_weight = fitting negatives / positives",
+    }
+    return [
+        "## Task 12 — Resampling inside the validation loop", "",
+        "All five configurations used the same five shuffled, stratified folds of the original training "
+        "partition (seed 42). Each order contributed one validation prediction per approach. The only "
+        "full-training feature statistic is the target-independent restaurant frequency dictionary permitted "
+        "by the assignment. The shared checkout allowlist and rider workload assumption from Task 10 apply.", "",
+        "### Folds and positive-class weights", "",
+        result.fold_counts.to_markdown(floatfmt=(".0f", ".0f", ".0f", ".0f", ".0f", ".0f", ".0f", ".8f")), "",
+        f"Each XGBoost fit used its own fitting-fold ratio shown above. The full-training reference "
+        f"ratio for a subsequent refit is {full_ratio:.8f}. Balanced logistic regression and the forest "
+        "learn inverse-frequency weights from each fit's labels.", "",
+        "### Prespecified candidates", "",
+        "| Approach | Configuration (remaining settings use library defaults) |", "| --- | --- |",
+        *[f"| {name} | `{config}` |" for name, config in configs.items()], "",
+        "Each fit starts with the shared feature builder. Fold-fitted numeric medians and categorical "
+        "modes handle missing values. Logistic fits standardise numeric columns and omit the first one-hot "
+        "category. Trees use unscaled numeric features and full one-hot encoding. Both ignore unknown categories. "
+        "Forest depth and leaf size bound complexity. The two tree ensembles use two CPU workers and folds "
+        "run sequentially. The comparison uses fixed settings throughout.", "",
+        "### SMOTE evidence", "",
+        "The imbalanced-learn pipeline runs FunctionTransformer → ColumnTransformer → SMOTE → LogisticRegression. "
+        "During fit, the sampler operates on the numeric preprocessor output. The fitted neighbour counts "
+        "match the original fitting-fold minority counts. The requested additions come from the fitted "
+        "`sampling_strategy_`; the expected resampled counts are inferred from that strategy. Validation "
+        "retains the original order IDs, labels and number of predictions.", "",
+        result.sampler_audit.to_markdown(), "",
+        "SMOTE interpolates between nearby minority-class vectors only during training. Fractional one-hot "
+        "indicators and combinations of derived features can describe orders that could never occur.", "",
+        "### Validation metrics and selection", "",
+        "Precision, recall and F1 use each estimator's class decisions. PR-AUC is average precision (AP) "
+        "and ROC-AUC uses the same class-1 probabilities. The table reports arithmetic means over folds "
+        "and the population SD of the five fold AP values (ddof=0).", "",
+        ranking.rename(columns={"Mean AP": "Mean PR-AUC (AP)"}).to_markdown(floatfmt=".8f"), "",
+        "Average precision by validation fold", "", fold_ap.to_markdown(floatfmt=".8f"), "",
+        f"The selected approach is **{result.winner}** (`{configs[result.winner]}`) with mean AP "
+        f"{best['Mean AP']:.10f} and fold SD {best['AP fold SD']:.10f}. The runner-up is "
+        f"**{second.name}** with mean AP {second['Mean AP']:.10f} and fold SD {second['AP fold SD']:.10f}.", "",
+        f"The absolute gap from the unrounded means is {gap:.10g}. Below the winner's SD: "
+        f"{'yes' if near_best else 'no'}. Below the runner-up's SD: {'yes' if near_second else 'no'}. "
+        f"{interpretation} Fold variation describes sensitivity to the split and provides no formal "
+        "significance test. Selection uses the highest unrounded mean AP, with the declared candidate "
+        "order breaking exact ties. Held-out test data played no role in selection.", "",
+        "Task 12 checks passed. Tasks 13–16 remain pending.", "",
+    ]
+
+
 def main() -> None:
-    """Regenerate the split checks, baselines, leakage diagnostic and checkout logistic results."""
+    """Regenerate the cancellation baselines, diagnostic, logistic reports and training CV comparison."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -459,6 +691,8 @@ def main() -> None:
     rows.extend(run_leakage_audit(train_orders, test_orders, train, test, freq_counts))
     rows.extend(run_logistic_comparison(checkout_inputs(train_orders), checkout_inputs(test_orders),
                                         train, test, freq_counts))
+    cv_result = compare_training_candidates(checkout_inputs(train_orders), train, freq_counts)
+    rows.extend(cancellation_cv_report(cv_result))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
