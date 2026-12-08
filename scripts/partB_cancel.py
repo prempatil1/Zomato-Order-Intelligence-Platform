@@ -1,19 +1,40 @@
-"""Run cancellation-risk Task 9 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–10 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pandas as pd
 from sklearn.dummy import DummyClassifier
-from sklearn.metrics import accuracy_score, average_precision_score
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, average_precision_score, roc_auc_score
+from sklearn.preprocessing import FunctionTransformer
+
+from src.features import CATEGORICAL, INPUTS, NUMERIC, build_features, make_feature_pipeline
 
 
 TRAIN_PATH = Path("data/train.csv")
 TEST_PATH = Path("data/test.csv")
 REPORT_PATH = Path("reports/partB_cancel_risk.md")
 TRAIN_SHA256 = "6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411"
+DIAGNOSTIC_ONLY = ("refund_issued", "delivery_time_min")
+LEAKAGE_REGISTER = """### Order-time leakage register
+
+| Column | Decision for cancellation prediction | Reason |
+| --- | --- | --- |
+| `refund_issued` | Exclude | The refund decision follows the order outcome and the generator uses cancellation to assign it. |
+| `delivery_time_min` | Exclude | The actual duration is observed after checkout. An ETA shown at checkout is a separate estimate. |
+| `prep_time_min` | Exclude | The kitchen has yet to complete preparation. The static restaurant average `avg_prep_min` is an available historical proxy. |
+| `cancelled` | Target only | This is the outcome the classifier must predict. |
+| `order_id`, `customer_id` | Exclude | These identify an order or customer. The audit uses order ID only to align rows. |
+| `restaurant_id` | Derivation only | Use it for the static restaurant lookup and training-derived order frequency. |
+| `order_ts` | Derivation only | Extract the hour, peak-hour indicator and cyclical hour features. |
+| `is_value_outlier` | Exclude | Part A created this basket-value flag for its audit. |
+| `rider_load` | Retain conditionally | Scoring assumes dispatch can supply the current workload snapshot at checkout. Live availability is unverified. |
+| `payment_mode`, `promo_used` | Retain | The customer’s payment and promotion choices are known at checkout. |"""
 
 
 @dataclass(frozen=True)
@@ -67,8 +88,134 @@ def constant_score_ap(labels: pd.Series, training_rate: float, balance: ClassBal
     return ap
 
 
+def read_audit_orders(path: Path, labels: pd.Series) -> pd.DataFrame:
+    """Read the diagnostic fields and verify every order ID and target against Task 9."""
+    orders = pd.read_csv(path, usecols=["order_id", *INPUTS, *DIAGNOSTIC_ONLY, "cancelled"],
+                         index_col="order_id", skip_blank_lines=False)
+    pd.testing.assert_series_equal(orders["cancelled"], labels)
+    return orders
+
+
+def checkout_inputs(orders: pd.DataFrame) -> pd.DataFrame:
+    """Select the raw Stage 1 checkout contract for legitimate cancellation pipelines."""
+    return orders.loc[:, INPUTS]
+
+
+def build_diagnostic_features(orders: pd.DataFrame, freq_counts: dict) -> pd.DataFrame:
+    """Task 10 only: append the two aligned outcome fields to a fresh checkout feature frame."""
+    features = build_features(checkout_inputs(orders), freq_counts)
+    pd.testing.assert_index_equal(features.index, orders.index)
+    return pd.concat([features, orders.loc[:, list(DIAGNOSTIC_ONLY)]], axis=1)
+
+
+def verify_checkout_contract(sample: pd.DataFrame, freq_counts: dict) -> tuple[int, int]:
+    """Check both shared preprocessing designs and exercise the transformers without fitting."""
+    allowed = NUMERIC + CATEGORICAL
+    excluded = {"order_id", "customer_id", "prep_time_min", "cancelled", "is_value_outlier", *DIAGNOSTIC_ONLY}
+    assert excluded.isdisjoint(INPUTS), "Prohibited field in raw checkout inputs."
+    assert excluded.union({"restaurant_id", "order_ts"}).isdisjoint(allowed), "Prohibited estimator input."
+    for family in ("linear", "tree"):
+        prefix = make_feature_pipeline(freq_counts, family)
+        feature_step = prefix.steps[0][1]
+        assert isinstance(feature_step, FunctionTransformer) and feature_step.func is build_features
+        assert feature_step.kw_args == {"freq_counts": freq_counts}
+        preprocess = prefix.named_steps["preprocess"]
+        selectors = {name: cols for name, _, cols in preprocess.transformers}
+        assert selectors == {"numeric": NUMERIC, "categorical": CATEGORICAL} and preprocess.remainder == "drop"
+
+    # Use the real feature builder with checkout-only, outcome-enriched and altered rows.
+    expected = build_features(checkout_inputs(sample), freq_counts)
+    pd.testing.assert_index_equal(expected.index, sample.index)
+    assert list(expected) == allowed
+    changed = sample.assign(refund_issued=1 - sample["refund_issued"],
+                            delivery_time_min=sample["delivery_time_min"] + 1000,
+                            cancelled=1 - sample["cancelled"])
+    for probe in (sample, changed):
+        pd.testing.assert_frame_equal(build_features(probe, freq_counts), expected, check_exact=True)
+    diagnostic = build_diagnostic_features(sample, freq_counts)
+    assert list(diagnostic) == [*allowed, *DIAGNOSTIC_ONLY]
+    pd.testing.assert_frame_equal(diagnostic[allowed], expected, check_exact=True)
+    pd.testing.assert_frame_equal(diagnostic[list(DIAGNOSTIC_ONLY)], sample[list(DIAGNOSTIC_ONLY)])
+    return expected.shape[1], diagnostic.shape[1]
+
+
+def run_leakage_audit(train_labels: pd.Series, test_labels: pd.Series) -> list[str]:
+    """Fit one disposable diagnostic and return its reporting evidence, never the fitted model."""
+    train = read_audit_orders(TRAIN_PATH, train_labels)
+    test = read_audit_orders(TEST_PATH, test_labels)
+    freq_counts = train["restaurant_id"].value_counts().to_dict()
+    total = sum(freq_counts.values())
+    assert len(freq_counts) == 240 and total == len(train), "Unexpected training restaurant coverage."
+    sample = train.iloc[:8]
+    legitimate_width, diagnostic_width = verify_checkout_contract(sample, freq_counts)
+
+    # This is a fresh linear prefix. Give it a private numeric selector and feature transformer.
+    diagnostic = make_feature_pipeline(freq_counts, "linear")
+    diagnostic.set_params(features=FunctionTransformer(build_diagnostic_features, kw_args={"freq_counts": freq_counts}))
+    preprocess = diagnostic.named_steps["preprocess"]
+    preprocess.set_params(transformers=[
+        (name, transformer, [*columns, *DIAGNOSTIC_ONLY] if name == "numeric" else list(columns))
+        for name, transformer, columns in preprocess.transformers
+    ])
+    diagnostic.steps.append(("model", LogisticRegression()))
+    columns = [*INPUTS, *DIAGNOSTIC_ONLY]
+    with warnings.catch_warnings():
+        # Surface a failed default fit, without retrying or selecting settings on the test set.
+        warnings.simplefilter("error", ConvergenceWarning)
+        diagnostic.fit(train.loc[:, columns], train_labels)
+
+    model = diagnostic.named_steps["model"]
+    fitted_columns = list(preprocess.feature_names_in_)
+    assert fitted_columns == [*NUMERIC, *CATEGORICAL, *DIAGNOSTIC_ONLY], "Unexpected diagnostic predictors."
+    scaler = preprocess.named_transformers_["numeric"].named_steps["scale"]
+    assert scaler.n_samples_seen_ == len(train), "Diagnostic scaler did not see the training row count."
+    positive = np.flatnonzero(model.classes_ == 1)
+    assert positive.size == 1 and set(test_labels.unique()) == {0, 1}
+    scores = diagnostic.predict_proba(test.loc[:, columns])[:, positive.item()]
+    assert scores.shape == (len(test_labels),) and np.isfinite(scores).all()
+    assert ((0 <= scores) & (scores <= 1)).all(), "Invalid positive-class probabilities."
+    probabilities = pd.Series(scores, index=test.index)
+    pd.testing.assert_index_equal(probabilities.index, test_labels.index)
+    auc = roc_auc_score(test_labels, probabilities)
+    assert np.isfinite(auc) and 0 <= auc <= 1
+    return [
+        "## Task 10 — Leakage audit with evidence", "",
+        f"**Diagnostic test ROC-AUC: {auc:.6f}.** One default logistic regression was fitted on "
+        f"{len(train):,} original training orders. Its class-1 probabilities ranked {len(test):,} "
+        "held-out orders. All probabilities were finite, within [0, 1] and aligned to the Task 9 "
+        f"targets by order ID. The fit completed in {model.n_iter_.max()} solver iterations "
+        "without a convergence warning.", "",
+        "The diagnostic adds `refund_issued` and `delivery_time_min` to the Stage 1 checkout features. "
+        "The training pipeline uses median imputation and scaling for numeric inputs, and mode imputation "
+        "and first-category-dropped one-hot encoding for categorical inputs. The encoder ignores unknown "
+        f"categories. All fitted transformations use only the original training partition. The fitted "
+        f"numeric scaler recorded {scaler.n_samples_seen_:,} rows.", "",
+        "The synthetic generator gives every cancelled order a refund flag of 1 and draws that flag "
+        "with 1% probability for other orders. The flag therefore reveals information about the outcome. "
+        "Actual delivery duration is measured after checkout. An ETA is an estimate available earlier "
+        "and is outside this experiment. Even a high held-out score with these fields cannot establish "
+        "checkout performance. This diagnostic is invalid for deployment and excluded from model "
+        "selection, cross-validation comparisons, threshold selection, persistence, explanations and serving.", "",
+        LEAKAGE_REGISTER, "",
+        "### Verified checkout contract", "",
+        f"The training-only frequency dictionary covers {len(freq_counts):,} restaurant IDs and {total:,} orders. "
+        "These fixed counts are reused for test orders and future requests.", "",
+        f"The {legitimate_width} legitimate engineered columns are "
+        + ", ".join(f"`{name}`" for name in NUMERIC + CATEGORICAL) + ". "
+        f"The diagnostic has {diagnostic_width} engineered columns. Only the two post-outcome fields "
+        "were added. Both legitimate preprocessing selectors exclude them, and every predictor set excludes "
+        "`cancelled`.", "",
+        f"On the first {len(sample)} training rows, adding, removing or altering the refund, observed "
+        "duration and cancellation columns left the legitimate features identical, including order ID "
+        "alignment. The diagnostic also reproduced every legitimate feature on those rows.", "",
+        "Task 11 will fit the first legitimate logistic regressions using the shared checkout pipeline. "
+        "In subsequent cross-validation, fit imputation, scaling and encoding inside each training fold.", "",
+        "Task 10 checks passed. Tasks 11–16 remain pending.", "",
+    ]
+
+
 def main() -> None:
-    """Check the Part A split and publish measured Task 9 evidence after all checks pass."""
+    """Check the original split and publish the baselines and diagnostic after verification."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -128,8 +275,9 @@ def main() -> None:
         "cancellations, so accuracy alone rewards predicting the common outcome. "
         "ROC-AUC measures ranking quality but does not directly reveal the precision of rare cancellation "
         "alerts, while PR-AUC summarizes alert precision across levels of recall for cancelled orders.", "",
-        "Task 9 checks passed. Tasks 10–16 remain pending.", "",
+        "Task 9 checks passed.", "",
     ])
+    rows.extend(run_leakage_audit(train, test))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)

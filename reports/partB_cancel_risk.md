@@ -31,4 +31,39 @@ Every order received the same score, the training cancellation prevalence (0.065
 
 The never-cancelled dummy achieves 93.4365% test accuracy while identifying zero cancellations, so accuracy alone rewards predicting the common outcome. ROC-AUC measures ranking quality but does not directly reveal the precision of rare cancellation alerts, while PR-AUC summarizes alert precision across levels of recall for cancelled orders.
 
-Task 9 checks passed. Tasks 10–16 remain pending.
+Task 9 checks passed.
+
+## Task 10 — Leakage audit with evidence
+
+**Diagnostic test ROC-AUC: 0.997729.** One default logistic regression was fitted on 9,568 original training orders. Its class-1 probabilities ranked 2,392 held-out orders. All probabilities were finite, within [0, 1] and aligned to the Task 9 targets by order ID. The fit completed in 37 solver iterations without a convergence warning.
+
+The diagnostic adds `refund_issued` and `delivery_time_min` to the Stage 1 checkout features. The training pipeline uses median imputation and scaling for numeric inputs, and mode imputation and first-category-dropped one-hot encoding for categorical inputs. The encoder ignores unknown categories. All fitted transformations use only the original training partition. The fitted numeric scaler recorded 9,568 rows.
+
+The synthetic generator gives every cancelled order a refund flag of 1 and draws that flag with 1% probability for other orders. The flag therefore reveals information about the outcome. Actual delivery duration is measured after checkout. An ETA is an estimate available earlier and is outside this experiment. Even a high held-out score with these fields cannot establish checkout performance. This diagnostic is invalid for deployment and excluded from model selection, cross-validation comparisons, threshold selection, persistence, explanations and serving.
+
+### Order-time leakage register
+
+| Column | Decision for cancellation prediction | Reason |
+| --- | --- | --- |
+| `refund_issued` | Exclude | The refund decision follows the order outcome and the generator uses cancellation to assign it. |
+| `delivery_time_min` | Exclude | The actual duration is observed after checkout. An ETA shown at checkout is a separate estimate. |
+| `prep_time_min` | Exclude | The kitchen has yet to complete preparation. The static restaurant average `avg_prep_min` is an available historical proxy. |
+| `cancelled` | Target only | This is the outcome the classifier must predict. |
+| `order_id`, `customer_id` | Exclude | These identify an order or customer. The audit uses order ID only to align rows. |
+| `restaurant_id` | Derivation only | Use it for the static restaurant lookup and training-derived order frequency. |
+| `order_ts` | Derivation only | Extract the hour, peak-hour indicator and cyclical hour features. |
+| `is_value_outlier` | Exclude | Part A created this basket-value flag for its audit. |
+| `rider_load` | Retain conditionally | Scoring assumes dispatch can supply the current workload snapshot at checkout. Live availability is unverified. |
+| `payment_mode`, `promo_used` | Retain | The customer’s payment and promotion choices are known at checkout. |
+
+### Verified checkout contract
+
+The training-only frequency dictionary covers 240 restaurant IDs and 9,568 orders. These fixed counts are reused for test orders and future requests.
+
+The 19 legitimate engineered columns are `items`, `order_value_inr`, `distance_km`, `rider_load`, `promo_used`, `rating`, `avg_prep_min`, `price_tier`, `hour`, `peak_hour`, `hour_sin`, `hour_cos`, `restaurant_frequency`, `distance_rain_interaction`, `city`, `weather`, `payment_mode`, `cuisine`, `distance_band`. The diagnostic has 21 engineered columns. Only the two post-outcome fields were added. Both legitimate preprocessing selectors exclude them, and every predictor set excludes `cancelled`.
+
+On the first 8 training rows, adding, removing or altering the refund, observed duration and cancellation columns left the legitimate features identical, including order ID alignment. The diagnostic also reproduced every legitimate feature on those rows.
+
+Task 11 will fit the first legitimate logistic regressions using the shared checkout pipeline. In subsequent cross-validation, fit imputation, scaling and encoding inside each training fold.
+
+Task 10 checks passed. Tasks 11–16 remain pending.
