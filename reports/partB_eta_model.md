@@ -262,4 +262,30 @@ The highest city RMSE is 6.2460 minutes in Pune. The highest distance-group RMSE
 
 Among the reported segments, estimates are least reliable for distance missing orders (RMSE 14.1678 minutes). These synthetic orders provide limited evidence about how accurately the model would handle delays in live delivery operations.
 
-Task 8 remains pending.
+## Task 8 — Artefact
+
+The saved file contains the complete fitted Lasso pipeline from experiment `Lasso_13` that produced the FINAL predictions. Its estimator parameters match the FINAL log entry.
+
+Artefact: `models/eta_pipeline.joblib`. Joblib compression level: 3. File size: 3,344 bytes (0.003344 decimal MB). Under 25,000,000 bytes: PASS.
+
+SHA-256 of the published model file: `82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189`.
+
+The first step is a FunctionTransformer calling `src.features.build_features` with frequencies for 240 restaurants across 9,568 training orders. The fitted ColumnTransformer supplies 30 features to the fitted Lasso estimator.
+
+The reloaded pipeline predicted the first five original unimputed test orders using only the Task 2 checkout fields. Each row is paired with its indexed prediction from Task 6.
+
+|   Test row index |   Original ETA (min) |   Reloaded ETA (min) |   Absolute difference (min) |
+|-----------------:|---------------------:|---------------------:|----------------------------:|
+|                0 |      49.808820122360 |      49.808820122360 |                           0 |
+|                1 |      58.980546651715 |      58.980546651715 |                           0 |
+|                2 |      57.486760315135 |      57.486760315135 |                           0 |
+|                3 |      37.644615589782 |      37.644615589782 |                           0 |
+|                4 |      58.292238002012 |      58.292238002012 |                           0 |
+
+Maximum absolute difference: 0 minutes. Five finite predictions agree within absolute tolerance 1e-9 minutes and relative tolerance zero: PASS.
+
+Inference requires the importable `src/features.py` module and its repository-relative lookup `data/restaurants.csv`. Restaurant frequencies travel inside the model. Never recompute them from a batch of requests.
+
+**Never load a model file from an untrusted source.** Joblib uses pickle-based serialization, which can execute code during loading. The hash identifies the bytes produced by this run.
+
+Part B Stage 1 verification is complete. The FINAL model meets the ETA success criterion.

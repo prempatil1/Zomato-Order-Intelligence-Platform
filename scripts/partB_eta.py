@@ -5,13 +5,16 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 import warnings
 
+import joblib
 import numpy as np
 import pandas as pd
 from scipy.sparse import issparse
 from sklearn.base import clone
+from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import permutation_importance
@@ -21,6 +24,8 @@ from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_err
 from sklearn.model_selection import GridSearchCV, KFold, RandomizedSearchCV, cross_val_score, train_test_split
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer
+from sklearn.utils.validation import check_is_fitted
 from xgboost import XGBRegressor
 
 from src.features import ATTRIBUTES, CATEGORICAL, INPUTS, NUMERIC, RESTAURANTS
@@ -29,6 +34,7 @@ from src.features import build_features, make_feature_pipeline
 
 TARGET = "delivery_time_min"
 REPORT_PATH = Path("reports/partB_eta_model.md")
+MODEL_PATH = Path("models/eta_pipeline.joblib")
 TASK_TWO = """## Task 2 — Feature engineering and leakage register
 
 The checkout input consists of restaurant ID, order timestamp, city, item count, basket value, distance, current rider load, weather, payment mode and promotion use. The ETA assumes dispatch can supply the current workload snapshot and that payment and promotion choices are known at checkout. The original item count and basket value retain extreme baskets.
@@ -663,6 +669,8 @@ def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
             log.reset_index(drop=True), checkpoint, check_dtype=False,
             check_exact=False, rtol=1e-7, atol=1e-9, obj="Task 6 experiment checkpoint",
         )
+        print("Experiment configuration set and FINAL metrics match the saved Task 6 checkpoint "
+              "within the existing numerical tolerance.")
     print(f"Verified {len(log)} experiment rows with the required schema and exclusive FINAL test metrics.")
     LOG_PATH.parent.mkdir(exist_ok=True)
     log.to_csv(LOG_PATH, index=False)
@@ -700,7 +708,7 @@ def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
         f"Minimum 30% reduction: {'PASS' if passed else 'FAIL'}.", "",
     ]
     print("\n".join(rows))
-    return rows, final_pipeline, test, pd.Series(predictions, index=test.index), final
+    return rows, final_pipeline, test, pd.Series(predictions, index=test.index), final, winner.run_id
 
 
 def segment_errors(residuals: pd.Series, labels: pd.Series, order: list,
@@ -778,16 +786,107 @@ def run_task_seven(test: pd.DataFrame, predictions: pd.Series, final: dict) -> l
         f"Among the reported segments, estimates are least reliable for {least} orders "
         f"(RMSE {worst[least]:.4f} minutes). These synthetic orders provide limited evidence "
         "about how accurately the model would handle delays in live delivery operations.", "",
-        "Task 8 remains pending.", "",
     ]
+    if REPORT_PATH.exists():
+        saved = REPORT_PATH.read_text(encoding="utf-8")
+        _, heading, section = saved.partition(rows[0])
+        if heading:
+            # Compare the published precision of each metric, including the segment labels/order.
+            prior = section.partition("## Task 8")[0].strip()
+            prior = prior.removesuffix("Task 8 remains pending.").rstrip()
+            assert prior.split() == "\n".join(rows[1:]).split(), "Task 7 differs from the saved report."
+            print("Task 7 segment tables and residual summaries match the saved report.")
     print(f"Verified {len(test)} aligned targets and predictions, FINAL RMSE and MAE, "
           "complete city and distance coverage, and both weighted MSE reconciliations.")
     print("\n".join(rows))
     return rows
 
 
+def verify_eta_pipeline(pipeline: Pipeline, freq_counts: dict, final: dict) -> int:
+    """Check the fitted checkout-to-ETA path against its training counts and FINAL record."""
+    assert isinstance(pipeline, Pipeline) and list(pipeline.named_steps) == ["features", "preprocess", "model"]
+    features, preprocess, model = (step for _, step in pipeline.steps)
+    assert isinstance(features, FunctionTransformer) and features.func is build_features, "Wrong checkout transformer."
+    assert features.kw_args == {"freq_counts": freq_counts}, "Training restaurant frequencies differ."
+    assert isinstance(preprocess, ColumnTransformer), "Missing checkout preprocessing."
+    check_is_fitted(preprocess)
+    check_is_fitted(model)
+    assert final["run_id"] == "FINAL" and type(model).__name__ == final["model"], "Wrong final estimator."
+    config = json.loads(final["params_json"])
+    params = model.get_params(deep=False)
+    if isinstance(model, XGBRegressor) and np.isnan(params["missing"]):
+        params["missing"] = "NaN"  # Same JSON representation as the experiment log.
+    assert params == config["estimator"], "Estimator parameters differ from FINAL."
+    linear = config["preprocessing"] == "linear"
+    assert config["preprocessing"] in ("linear", "tree")
+    numeric = preprocess.named_transformers_["numeric"]
+    encoder = preprocess.named_transformers_["categorical"].named_steps["encode"]
+    assert ("scale" in numeric.named_steps) == linear and encoder.drop == ("first" if linear else None)
+    width = len(preprocess.get_feature_names_out())
+    assert width == model.n_features_in_, "Preprocessing width differs from fitted estimator input."
+    if isinstance(model, Lasso):
+        assert model.coef_.shape == (width,), "Expected one fitted Lasso coefficient per output feature."
+    return width
+
+
+def run_task_eight(pipeline: Pipeline, test: pd.DataFrame, predictions: pd.Series,
+                   final: dict, winner_id: str, freq_counts: dict) -> list[str]:
+    """Publish the fitted FINAL pipeline only after a trusted five-order round trip."""
+    width = verify_eta_pipeline(pipeline, freq_counts, final)
+    assert test.index.is_unique and predictions.index.equals(test.index), "Test predictions are misaligned."
+    checkout = test.iloc[:5].loc[:, INPUTS]
+    expected = predictions.loc[checkout.index].to_numpy()
+    assert len(checkout) == 5 and expected.shape == (5,) and np.isfinite(expected).all()
+
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # Stage on the same volume so a failed dump or reload leaves the previous model intact.
+    with TemporaryDirectory(dir=MODEL_PATH.parent) as directory:
+        staged = Path(directory) / MODEL_PATH.name
+        joblib.dump(pipeline, staged, compress=3)
+        assert staged.is_file(), "joblib did not produce a model file."
+        size = staged.stat().st_size
+        assert 0 < size < 25_000_000, f"Model size {size:,} bytes is outside the permitted range."
+        digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+        assert re.fullmatch(r"[0-9a-f]{64}", digest), "Invalid model SHA-256."
+        reloaded = joblib.load(staged)
+        reloaded_width = verify_eta_pipeline(reloaded, freq_counts, final)
+        assert reloaded_width == width
+        actual = reloaded.predict(checkout)
+        assert actual.shape == (5,) and np.isfinite(actual).all(), "Expected five finite reloaded ETAs."
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-9, err_msg="Reloaded ETAs differ.")
+        staged.replace(MODEL_PATH)
+
+    assert MODEL_PATH.stat().st_size == size and hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest() == digest
+    differences = np.abs(actual - expected)
+    table = pd.DataFrame({"Test row index": checkout.index, "Original ETA (min)": expected,
+                          "Reloaded ETA (min)": actual, "Absolute difference (min)": differences})
+    rows = [
+        "## Task 8 — Artefact", "",
+        f"The saved file contains the complete fitted {final['model']} pipeline from experiment "
+        f"`{winner_id}` that produced the FINAL predictions. Its estimator parameters match the FINAL log entry.", "",
+        f"Artefact: `{MODEL_PATH.as_posix()}`. Joblib compression level: 3. "
+        f"File size: {size:,} bytes ({size / 1_000_000:.6f} decimal MB). Under 25,000,000 bytes: PASS.", "",
+        f"SHA-256 of the published model file: `{digest}`.", "",
+        f"The first step is a FunctionTransformer calling `src.features.build_features` with frequencies "
+        f"for {len(freq_counts):,} restaurants across {sum(freq_counts.values()):,} training orders. "
+        f"The fitted ColumnTransformer supplies {width} features to the fitted {final['model']} estimator.", "",
+        "The reloaded pipeline predicted the first five original unimputed test orders using only the "
+        "Task 2 checkout fields. Each row is paired with its indexed prediction from Task 6.", "",
+        table.to_markdown(index=False, floatfmt=(".0f", ".12f", ".12f", ".12g")), "",
+        f"Maximum absolute difference: {differences.max():.12g} minutes. "
+        "Five finite predictions agree within absolute tolerance 1e-9 minutes and relative tolerance zero: PASS.", "",
+        "Inference requires the importable `src/features.py` module and its repository-relative lookup "
+        "`data/restaurants.csv`. Restaurant frequencies travel inside the model. Never recompute them "
+        "from a batch of requests.", "",
+        "**Never load a model file from an untrusted source.** Joblib uses pickle-based serialization, "
+        "which can execute code during loading. The hash identifies the bytes produced by this run.", "",
+    ]
+    print("\n".join(rows))
+    return rows
+
+
 def main() -> None:
-    """Report the mean baseline, feature checks and training-only candidate fits."""
+    """Reproduce the ETA experiments, residual analysis, verified artefact and report."""
     train_eta = read_target(Path("data/train.csv"))
     test_eta = read_target(Path("data/test.csv"))
     training_mean = train_eta.mean()
@@ -833,6 +932,7 @@ def main() -> None:
     ])
     train = pd.read_csv("data/train.csv", usecols=INPUTS, skip_blank_lines=False)
     freq_counts = train["restaurant_id"].value_counts().to_dict()
+    assert len(freq_counts) == train["restaurant_id"].nunique() and sum(freq_counts.values()) == len(train)
     report.extend([TASK_TWO, "", *verify_training_features(train, freq_counts), ""])
     folds = list(KFold(n_splits=5, shuffle=True, random_state=42).split(train))
     split = eta_validation_split(train, train_eta)
@@ -843,11 +943,21 @@ def main() -> None:
     verify_prior_report(report)
     runs = collect_experiments(train, train_eta, freq_counts, folds, knn, penalties, reg_fits,
                                forest, diagnostic, metrics)
-    six, final_pipeline, test, predictions, final = run_task_six(train, train_eta, folds, split, runs, baseline_rmse)
+    six, final_pipeline, test, predictions, final, winner_id = run_task_six(
+        train, train_eta, folds, split, runs, baseline_rmse
+    )
     report.extend(six)
     report.extend(run_task_seven(test, predictions, final))
-    REPORT_PATH.write_text("\n".join(report), encoding="utf-8")
-    print(f"Regenerated {REPORT_PATH} through Task 7.")
+    report.extend(run_task_eight(final_pipeline, test, predictions, final, winner_id, freq_counts))
+    if final["test_rmse"] <= maximum_rmse:
+        report.extend(["Part B Stage 1 verification is complete. The FINAL model meets the ETA success criterion.", ""])
+    contents = "\n".join(report)
+    with TemporaryDirectory(dir=REPORT_PATH.parent) as directory:
+        staged_report = Path(directory) / REPORT_PATH.name
+        staged_report.write_text(contents, encoding="utf-8")
+        assert staged_report.read_text(encoding="utf-8") == contents, "Incomplete ETA report."
+        staged_report.replace(REPORT_PATH)
+    print(f"Regenerated {REPORT_PATH} through Task 8.")
 
 
 if __name__ == "__main__":

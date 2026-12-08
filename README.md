@@ -116,6 +116,16 @@ The generated reports are [data cleaning and audit](reports/partA_data_audit.md)
 
 Part B must start from the original unimputed `data/train.csv` and `data/test.csv` split files. Its preprocessing and imputation belong inside training and cross-validation pipelines so that no validation or test information can influence fitted transformations.
 
+## Part B Stage 1 — Delivery-time regression
+
+From the repository root, use the activated project environment and the original Part A split to reproduce the ETA experiments and save the selected checkout-to-ETA pipeline.
+
+```powershell
+python -m scripts.partB_eta
+```
+
+Tasks 1–8 have been verified locally. The runner saves `models/eta_pipeline.joblib` after confirming that five original checkout rows reproduce their Task 6 predictions. The Task 8 section records the status of Stage 1 verification, including the model file size and SHA-256 after a successful run. See the [ETA report](reports/partB_eta_model.md) and [experiment log](experiments/experiment_log.csv).
+
 ## Status
 
-**Part A complete and locally verified.** Parts B–E remain under development.
+**Part A and Part B Stage 1 (ETA Regression) are complete and locally verified.** Part B Stages 2–3 and Parts C–E remain under development.
