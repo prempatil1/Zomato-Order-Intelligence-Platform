@@ -1,4 +1,4 @@
-"""Run cancellation-risk Tasks 9–10 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–11 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
@@ -10,8 +10,13 @@ import pandas as pd
 from sklearn.dummy import DummyClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, average_precision_score, roc_auc_score
+from sklearn.metrics import (
+    accuracy_score, average_precision_score, confusion_matrix, f1_score, precision_score,
+    recall_score, roc_auc_score,
+)
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer
+from sklearn.utils.class_weight import compute_class_weight
 
 from src.features import CATEGORICAL, INPUTS, NUMERIC, build_features, make_feature_pipeline
 
@@ -139,11 +144,9 @@ def verify_checkout_contract(sample: pd.DataFrame, freq_counts: dict) -> tuple[i
     return expected.shape[1], diagnostic.shape[1]
 
 
-def run_leakage_audit(train_labels: pd.Series, test_labels: pd.Series) -> list[str]:
+def run_leakage_audit(train: pd.DataFrame, test: pd.DataFrame, train_labels: pd.Series,
+                      test_labels: pd.Series, freq_counts: dict) -> list[str]:
     """Fit one disposable diagnostic and return its reporting evidence, never the fitted model."""
-    train = read_audit_orders(TRAIN_PATH, train_labels)
-    test = read_audit_orders(TEST_PATH, test_labels)
-    freq_counts = train["restaurant_id"].value_counts().to_dict()
     total = sum(freq_counts.values())
     assert len(freq_counts) == 240 and total == len(train), "Unexpected training restaurant coverage."
     sample = train.iloc[:8]
@@ -178,6 +181,9 @@ def run_leakage_audit(train_labels: pd.Series, test_labels: pd.Series) -> list[s
     pd.testing.assert_index_equal(probabilities.index, test_labels.index)
     auc = roc_auc_score(test_labels, probabilities)
     assert np.isfinite(auc) and 0 <= auc <= 1
+    # Compare at the published six-decimal precision. The report below uses the calculated AUC.
+    np.testing.assert_allclose(auc, 0.997729, rtol=0, atol=0.5e-6, err_msg="Task 10 AUC checkpoint differs.")
+    print("Regenerated Task 10 diagnostic AUC matches the verified reporting checkpoint.")
     return [
         "## Task 10 — Leakage audit with evidence", "",
         f"**Diagnostic test ROC-AUC: {auc:.6f}.** One default logistic regression was fitted on "
@@ -208,14 +214,181 @@ def run_leakage_audit(train_labels: pd.Series, test_labels: pd.Series) -> list[s
         f"On the first {len(sample)} training rows, adding, removing or altering the refund, observed "
         "duration and cancellation columns left the legitimate features identical, including order ID "
         "alignment. The diagnostic also reproduced every legitimate feature on those rows.", "",
-        "Task 11 will fit the first legitimate logistic regressions using the shared checkout pipeline. "
+        "Task 11 uses the shared checkout pipeline for the first legitimate logistic regressions. "
         "In subsequent cross-validation, fit imputation, scaling and encoding inside each training fold.", "",
-        "Task 10 checks passed. Tasks 11–16 remain pending.", "",
+        "Task 10 checks passed.", "",
     ]
 
 
+def training_weight_table(labels: pd.Series) -> pd.DataFrame:
+    """Verify each per-order weight against sklearn and reconcile the two class totals."""
+    counts = labels.value_counts().sort_index()
+    np.testing.assert_array_equal(counts.index, [0, 1])
+    weights = len(labels) / (len(counts) * counts)
+    reference = compute_class_weight("balanced", classes=counts.index.to_numpy(), y=labels)
+    np.testing.assert_allclose(weights, reference, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(counts * weights, len(labels) / 2, rtol=0, atol=1e-12)
+    return pd.DataFrame({"Class label": counts.index, "Training orders": counts.to_numpy(),
+                         "Default weight": 1, "Balanced weight": weights.to_numpy()})
+
+
+def fit_checkout_logistic(model: LogisticRegression, inputs: pd.DataFrame, labels: pd.Series,
+                          freq_counts: dict) -> Pipeline:
+    """Fit a fresh checkout pipeline and verify its learned features, scaler and coefficients."""
+    pd.testing.assert_index_equal(inputs.index, labels.index)
+    assert list(inputs) == INPUTS
+    pipeline = make_feature_pipeline(freq_counts, "linear")
+    pipeline.steps.append(("model", model))
+    first = pipeline.steps[0][1]
+    assert isinstance(first, FunctionTransformer) and first.func is build_features
+    assert first.kw_args == {"freq_counts": freq_counts}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        pipeline.fit(inputs, labels)
+
+    preprocess = pipeline.named_steps["preprocess"]
+    assert list(preprocess.feature_names_in_) == NUMERIC + CATEGORICAL and preprocess.n_features_in_ == 19
+    scaler = preprocess.named_transformers_["numeric"].named_steps["scale"]
+    assert scaler.n_samples_seen_ == len(labels), "Unexpected training size in checkout scaler."
+    width = len(preprocess.get_feature_names_out())
+    assert width == 30, f"Expected 30 transformed checkout features from the verified split, found {width}."
+    np.testing.assert_array_equal(model.classes_, [0, 1])
+    assert model.coef_.shape == (1, width) and model.intercept_.shape == (1,)
+    assert np.isfinite(model.coef_).all() and np.isfinite(model.intercept_).all()
+    return pipeline
+
+
+def predict_checkout_classes(pipeline: Pipeline, inputs: pd.DataFrame, labels: pd.Series) -> pd.DataFrame:
+    """Keep predictions and both class probabilities indexed by their original order IDs."""
+    pd.testing.assert_index_equal(inputs.index, labels.index)
+    predicted = pipeline.predict(inputs)
+    probabilities = pipeline.predict_proba(inputs)
+    classes = pipeline.named_steps["model"].classes_
+    assert predicted.shape == (len(labels),) and np.isin(predicted, [0, 1]).all()
+    assert probabilities.shape == (len(labels), 2) and np.isfinite(probabilities).all()
+    assert ((0 <= probabilities) & (probabilities <= 1)).all()
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1, rtol=0, atol=1e-12)
+    # Class-labelled columns explicitly map predict_proba's order to cancellation labels.
+    by_class = pd.DataFrame(probabilities, index=inputs.index, columns=classes)
+    # Binary logistic regression breaks an exact tie in favour of classes_[0].
+    np.testing.assert_array_equal(predicted, np.where(by_class[1] > 0.5, 1, classes[0]))
+    return pd.DataFrame({"P(0)": by_class[0], "P(1)": by_class[1], "Predicted": predicted},
+                        index=inputs.index)
+
+
+def evaluate_binary(labels: pd.Series, predicted: pd.Series) -> tuple[np.ndarray, pd.DataFrame]:
+    """Verify a binary confusion matrix and independently calculate its positive-class metrics."""
+    pd.testing.assert_index_equal(labels.index, predicted.index)
+    assert labels.index.is_unique and set(labels.unique()) == {0, 1} and predicted.isin([0, 1]).all()
+    matrix = confusion_matrix(labels, predicted, labels=[0, 1])
+    assert matrix.shape == (2, 2) and np.issubdtype(matrix.dtype, np.integer) and (matrix >= 0).all()
+    tn, fp, fn, tp = matrix.ravel()
+    assert matrix.sum() == len(labels)
+    assert tn + fp == labels.eq(0).sum() and fn + tp == labels.eq(1).sum()
+    for actual in (0, 1):
+        for decision in (0, 1):
+            assert matrix[actual, decision] == (labels.eq(actual) & predicted.eq(decision)).sum()
+
+    # Match sklearn's zero_division=0 convention whenever a denominator vanishes.
+    manual = np.array([tp / (tp + fp) if tp + fp else 0.0,
+                       tp / (tp + fn) if tp + fn else 0.0,
+                       2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0])
+    library = np.array([metric(labels, predicted, pos_label=1, zero_division=0)
+                        for metric in (precision_score, recall_score, f1_score)])
+    np.testing.assert_allclose(manual, library, rtol=0, atol=1e-12)
+    evidence = pd.DataFrame({"Metric": ["Precision", "Recall", "F1"], "Manual": manual,
+                             "Library": library, "Absolute difference": np.abs(manual - library)})
+    return matrix, evidence
+
+
+def run_logistic_comparison(train: pd.DataFrame, test: pd.DataFrame, train_labels: pd.Series,
+                            test_labels: pd.Series, freq_counts: dict) -> list[str]:
+    """Evaluate the two prespecified checkout models and build the Task 11 report section."""
+    weights = training_weight_table(train_labels)
+    estimators = {"Default": LogisticRegression(), "Balanced": LogisticRegression(class_weight="balanced")}
+    defaults = LogisticRegression().get_params()
+    assert estimators["Default"].get_params() == defaults
+    assert estimators["Balanced"].get_params() == {**defaults, "class_weight": "balanced"}
+    fitted = {name: fit_checkout_logistic(model, train, train_labels, freq_counts)
+              for name, model in estimators.items()}
+    default_prep = fitted["Default"].named_steps["preprocess"]
+    balanced_prep = fitted["Balanced"].named_steps["preprocess"]
+    assert default_prep is not balanced_prep
+    names = default_prep.get_feature_names_out()
+    np.testing.assert_array_equal(names, balanced_prep.get_feature_names_out())
+    rows = [
+        "## Task 11 — Logistic regression", "",
+        f"Both checkout pipelines fitted the same {len(train):,} original training orders. Each uses "
+        "the shared feature builder, training restaurant counts, median imputation and numeric scaling, "
+        "and mode imputation with first-category-dropped one-hot encoding. Unknown categories are ignored. "
+        f"Both fitted preprocessors map {default_prep.n_features_in_} legitimate inputs to the same "
+        f"{len(names)} named features. Both scalers recorded the full training count. All fitted "
+        "coefficients and intercepts are finite.", "",
+        "The default model uses `LogisticRegression()`. The second changes only "
+        "`class_weight=\"balanced\"`. Each class receives a per-order weight of training orders divided by "
+        "(number of classes × training orders in that class). These weights give each class equal total "
+        "weight in the training objective. The training rows are identical for both fits.", "",
+        weights.to_markdown(index=False, floatfmt=".8f"), "",
+        "The hand-derived weights match scikit-learn and the weighted class totals agree. "
+        "Both fits converged without a convergence warning.", "",
+        "### Held-out decisions", "",
+        f"All figures below describe the same {len(test):,} held-out orders at the fixed 0.5 boundary. "
+        "The two probabilities for each order are finite, lie in [0, 1] and sum to one within 1e-12. "
+        "An exact tie goes to the first fitted class (0). The reported decisions come from `predict` "
+        "and agree with the probability rule for every order.", "",
+        "Matrix rows are actual outcomes and columns are decisions. TN counts completed orders left "
+        "unflagged, FP counts false alerts, FN counts missed cancellations and TP counts detected cancellations.", "",
+    ]
+    summary = []
+    examples = test_labels.iloc[:5].to_frame("Actual cancelled")
+    assert len(examples) == 5
+    for name, pipeline in fitted.items():
+        decisions = predict_checkout_classes(pipeline, test, test_labels)
+        matrix, evidence = evaluate_binary(test_labels, decisions["Predicted"])
+        tn, fp, fn, tp = matrix.ravel()
+        summary.append([name, 0.5, tn, fp, fn, tp, *evidence["Library"]])
+        rows.extend([
+            f"#### {name} logistic regression", "",
+            "| Actual class | Predicted 0 | Predicted 1 |", "| --- | ---: | ---: |",
+            f"| 0 (non-cancelled) | {tn} | {fp} |", f"| 1 (cancelled) | {fn} | {tp} |", "",
+            evidence.to_markdown(index=False, floatfmt=("", ".12f", ".12f", ".3e")), "",
+            f"{name} manual precision, recall and F1 checks: PASS (rtol=0, atol=1e-12).", "",
+        ])
+        if tp + fp == 0:
+            rows.extend([f"The {name.lower()} model flagged zero orders. Its precision is reported as zero.", ""])
+        first_five = decisions.iloc[:5].add_prefix(f"{name} ")
+        pd.testing.assert_index_equal(first_five.index, examples.index)
+        examples = examples.join(first_five, validate="one_to_one")
+
+    comparison = pd.DataFrame(summary, columns=["Model", "Threshold", "TN", "FP", "FN", "TP",
+                                                "Precision", "Recall", "F1"]).set_index("Model")
+    change = comparison.loc["Balanced"] - comparison.loc["Default"]
+    rows.extend([
+        "### Comparison at the fixed threshold", "",
+        comparison.to_markdown(floatfmt=".6f"), "",
+        f"Relative to the default fit, the balanced fit changed detected cancellations by {int(change.TP):+d}, "
+        f"missed cancellations by {int(change.FN):+d} and false alerts by {int(change.FP):+d}. "
+        f"Precision changed by {100 * change.Precision:+.2f} percentage points and recall by "
+        f"{100 * change.Recall:+.2f} percentage points.", "",
+        "Precision is the share of alerts that are cancellations, TP / (TP + FP). Recall is the share "
+        "of cancellations detected, TP / (TP + FN). F1 combines the two as 2TP / (2TP + FP + FN). "
+        "A zero denominator gives zero for that metric.", "",
+        "### Predictions for the first five test orders", "",
+        examples.reset_index().to_markdown(index=False, floatfmt=(".0f", ".0f", ".6f", ".6f", ".0f",
+                                                                  ".6f", ".6f", ".0f")), "",
+        "`predict_proba` estimates a probability for each class. `predict` makes one class decision. "
+        "Weighting can shift the scores and therefore the decisions. Calibration of the weighted "
+        "probabilities for live cancellation risk has not been established.", "",
+        "The held-out figures serve only for reporting. Task 12 will compare legitimate approaches "
+        "by mean average precision in stratified five-fold cross-validation on training orders only. "
+        "The leaky Task 10 diagnostic is ineligible.", "",
+        "Task 11 checks passed. Tasks 12–16 remain pending.", "",
+    ])
+    return rows
+
+
 def main() -> None:
-    """Check the original split and publish the baselines and diagnostic after verification."""
+    """Regenerate the split checks, baselines, leakage diagnostic and checkout logistic results."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -231,6 +404,9 @@ def main() -> None:
     accuracy = dummy_accuracy(train, test, held_out)
     train_ap = constant_score_ap(train, training.positive_rate, training)
     test_ap = constant_score_ap(test, training.positive_rate, held_out)
+    np.testing.assert_allclose([accuracy, train_ap, test_ap], [0.934365, 0.065426, 0.065635],
+                               rtol=0, atol=0.5e-6, err_msg="Task 9 baseline checkpoint differs.")
+    print("Regenerated Task 9 baselines match the verified figures at their published precision.")
 
     rows = [
         "# Part B Stage 2 — Cancellation-risk classification", "",
@@ -277,7 +453,12 @@ def main() -> None:
         "alerts, while PR-AUC summarizes alert precision across levels of recall for cancelled orders.", "",
         "Task 9 checks passed.", "",
     ])
-    rows.extend(run_leakage_audit(train, test))
+    train_orders = read_audit_orders(TRAIN_PATH, train)
+    test_orders = read_audit_orders(TEST_PATH, test)
+    freq_counts = train_orders["restaurant_id"].value_counts().to_dict()
+    rows.extend(run_leakage_audit(train_orders, test_orders, train, test, freq_counts))
+    rows.extend(run_logistic_comparison(checkout_inputs(train_orders), checkout_inputs(test_orders),
+                                        train, test, freq_counts))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
