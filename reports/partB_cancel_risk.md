@@ -517,4 +517,42 @@ These attributions describe the fitted model on synthetic orders. Correlated inp
 
 The selected Stage 2 classifier remains **Default logistic** with its verified threshold of 0.13. The explanation booster supplies no deployment decisions.
 
-Task 15 checks passed. Task 16 remains pending.
+Task 15 checks passed.
+
+## Task 16 — Final model artefact
+
+**Default logistic** won by highest unrounded mean training-fold average precision. The complete fitted `LogisticRegression` pipeline from Tasks 11 and 14 was saved with joblib compression level 3. Estimator settings: `{"C": 1.0, "class_weight": null, "dual": false, "fit_intercept": true, "intercept_scaling": 1, "l1_ratio": null, "max_iter": 100, "multi_class": "deprecated", "n_jobs": null, "penalty": "l2", "random_state": null, "solver": "lbfgs", "tol": 0.0001, "verbose": 0, "warm_start": false}`.
+
+`models/cancel_pipeline.joblib` contains 3,489 bytes (0.003489 decimal MB). Strictly under 25,000,000 bytes: PASS.
+
+SHA-256 of the published bytes: `0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0`. This fingerprint identifies this file. A different software environment can produce different serialized bytes.
+
+The fitted steps are `features → preprocess → model`. The feature transformer retains frequencies for 240 restaurants from 9,568 original training orders. The linear preprocessor maps 19 engineered columns to 30 transformed features. Fitted class order is `[0, 1]`, with 1 meaning cancelled.
+
+### Reload verification
+
+|   Order ID |   Original P(cancelled=1) |   Reloaded P(cancelled=1) |   Absolute difference |   Original threshold flag |   Reloaded threshold flag |
+|-----------:|--------------------------:|--------------------------:|----------------------:|--------------------------:|--------------------------:|
+|     100376 |            0.019326141801 |            0.019326141801 |             0.000e+00 |                         0 |                         0 |
+|     105045 |            0.198574255867 |            0.198574255867 |             0.000e+00 |                         1 |                         1 |
+|     105272 |            0.011291289006 |            0.011291289006 |             0.000e+00 |                         0 |                         0 |
+|     104708 |            0.007264876824 |            0.007264876824 |             0.000e+00 |                         0 |                         0 |
+|     101619 |            0.526086707481 |            0.526086707481 |             0.000e+00 |                         1 |                         1 |
+
+Maximum absolute difference across both probability columns: 0 for the first five orders and 0 for all 2,392 held-out orders (rtol=0, atol=1e-9). All threshold flags matched Task 14 exactly, including the five-order check. The shared rule also flagged a probability exactly equal to the cutoff.
+
+At the loaded threshold 0.13, the reloaded model reproduced TN 2003, FP 232, FN 76 and TP 81. Cost was INR 12,600 in total and INR 5,267.56 per 1,000 orders. Held-out AP was 0.33446011, 5.096 times the no-skill prevalence of 0.06563545. This comparison supplies the AP reference for the later release gate.
+
+### Inference and fitted preprocessing
+
+Load the trusted pipeline and `models/cancel_threshold.json`. Supply the raw checkout fields `restaurant_id, order_ts, city, items, order_value_inr, distance_km, rider_load, weather, payment_mode, promo_used`. Identify class 1 in `classes_`, take its `predict_proba` column and apply `src.thresholds.cancellation_flags` with the JSON threshold. The production flag includes equality. The classifier’s `predict` method uses its default boundary.
+
+Inference requires the importable `src/features.py` and its repository-relative `data/restaurants.csv` lookup. Use the embedded training counts for every request. The pipeline constructs features, imputes, scales and encodes them. The rider workload assumption from Task 10 applies. Calibration for live orders has not been independently validated.
+
+The neural challenger can reuse `pipeline[:-1].transform(checkout_rows)`. The first five orders produced the same 5 × 30 matrix in fitted feature order before and after reload.
+
+**Never load a model artefact from an untrusted source.** Joblib uses pickle-based serialization and can execute code while loading.
+
+Task 16 checks passed. Part B Stage 2 verification is complete.
+
+Part B Stage 3 remains pending.

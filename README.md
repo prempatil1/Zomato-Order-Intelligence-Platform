@@ -126,6 +126,18 @@ python -m scripts.partB_eta
 
 Tasks 1–8 have been verified locally. The runner saves `models/eta_pipeline.joblib` after confirming that five original checkout rows reproduce their Task 6 predictions. The Task 8 section records the status of Stage 1 verification, including the model file size and SHA-256 after a successful run. See the [ETA report](reports/partB_eta_model.md) and [experiment log](experiments/experiment_log.csv).
 
+## Part B Stage 2 — Cancellation-risk classification
+
+From the repository root, use the activated project environment and the original Part A split:
+
+```powershell
+python -m scripts.partB_cancel
+```
+
+The runner compares five classifiers on shared training folds, selects a business-cost threshold from out-of-fold scores and reproduces the weighted XGBoost SHAP exercise. Default Logistic Regression supplies the selected cancellation probabilities. Weighted XGBoost supplies the feature explanations.
+
+Tasks 9–16 are locally verified. Reloading `models/cancel_pipeline.joblib` reproduced the original probabilities and business flags for all 2,392 held-out orders. The business flag uses the inclusive cutoff in the [threshold contract](models/cancel_threshold.json). The [cancellation-risk report](reports/partB_cancel_risk.md) records the evidence.
+
 ## Status
 
-**Part A and Part B Stage 1 (ETA Regression) are complete and locally verified.** Part B Stages 2–3 and Parts C–E remain under development.
+**Part A and Part B Stages 1–2 (ETA Regression and Cancellation Risk) are complete and locally verified.** Part B Stage 3 and Parts C–E remain under development.

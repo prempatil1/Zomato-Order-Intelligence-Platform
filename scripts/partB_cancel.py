@@ -1,4 +1,4 @@
-"""Run cancellation-risk Tasks 9–15 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–16 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
@@ -7,13 +7,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import warnings
 
+import joblib
 import numpy as np
 import pandas as pd
 from imblearn.over_sampling import SMOTE
 from imblearn.pipeline import Pipeline as ImbalancedPipeline
+from scipy.sparse import issparse
+from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score, average_precision_score, confusion_matrix, f1_score, precision_score,
@@ -21,9 +25,10 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier, export_text
 from sklearn.utils.class_weight import compute_class_weight
+from sklearn.utils.validation import check_is_fitted
 from xgboost import XGBClassifier
 
 from src.cancel_explanations import explain_cancel_booster
@@ -35,6 +40,7 @@ TRAIN_PATH = Path("data/train.csv")
 TEST_PATH = Path("data/test.csv")
 REPORT_PATH = Path("reports/partB_cancel_risk.md")
 THRESHOLD_PATH = Path("models/cancel_threshold.json")
+MODEL_PATH = Path("models/cancel_pipeline.joblib")
 FN_COST_INR = 120
 FP_COST_INR = 15
 TRAIN_SHA256 = "6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411"
@@ -849,8 +855,18 @@ def cost_table(frame: pd.DataFrame) -> str:
     return frame.to_markdown(index=False, floatfmt=tuple(formats.get(col, ".0f") for col in frame))
 
 
+@dataclass
+class ThresholdEvidence:
+    """Original Task 14 results against which the reloaded pipeline is checked."""
+    contract: dict
+    flags: pd.Series
+    metrics: dict
+    average_precision: float
+
+
 def threshold_report(selection: ThresholdSelection, winner: str, digest: str, train_labels: pd.Series,
-                     oof_scores: pd.Series, test_labels: pd.Series, predictions: pd.DataFrame) -> list[str]:
+                     oof_scores: pd.Series, test_labels: pd.Series,
+                     predictions: pd.DataFrame) -> tuple[list[str], ThresholdEvidence]:
     """Apply the already frozen training threshold to the exact Task 11 held-out scores."""
     threshold, sweep = selection.threshold, selection.sweep
     scores = predictions["P(1)"]
@@ -942,11 +958,155 @@ def threshold_report(selection: ThresholdSelection, winner: str, digest: str, tr
         f"`{THRESHOLD_PATH.as_posix()}`. Reload verification passed and reproduced every held-out flag.", "",
         "Task 14 checks passed.", "",
     ])
-    return rows
+    return rows, ThresholdEvidence(payload, selected_flags, selected, test_ap)
+
+
+def verify_final_pipeline(pipeline: Pipeline, winner: str, freq_counts: dict) -> np.ndarray:
+    """Verify the fitted checkout contract, then return feature names in estimator input order."""
+    assert isinstance(pipeline, Pipeline) and list(pipeline.named_steps) == ["features", "preprocess", "model"]
+    features, prep, model = (step for _, step in pipeline.steps)
+    assert isinstance(features, FunctionTransformer) and features.func is build_features
+    assert features.kw_args == {"freq_counts": freq_counts}, "Stored frequencies differ from original training counts."
+    assert len(freq_counts) == 240 and sum(freq_counts.values()) == 9568
+    assert isinstance(prep, ColumnTransformer) and prep.remainder == "drop"
+    check_is_fitted(prep)
+    assert list(prep.feature_names_in_) == NUMERIC + CATEGORICAL and prep.n_features_in_ == 19
+    selectors = {name: cols for name, _, cols in prep.transformers}
+    assert selectors == {"numeric": NUMERIC, "categorical": CATEGORICAL}, "Unexpected estimator inputs."
+    excluded = {"order_id", "customer_id", "restaurant_id", "order_ts", "prep_time_min",
+                "delivery_time_min", "cancelled", "refund_issued", "is_value_outlier"}
+    assert excluded.isdisjoint(prep.feature_names_in_)
+    numeric = prep.named_transformers_["numeric"].named_steps
+    categorical = prep.named_transformers_["categorical"].named_steps
+    assert list(numeric) == ["impute", "scale"] and list(categorical) == ["impute", "encode"]
+    assert isinstance(numeric["impute"], SimpleImputer) and numeric["impute"].strategy == "median"
+    assert isinstance(numeric["scale"], StandardScaler) and numeric["scale"].n_samples_seen_ == sum(freq_counts.values())
+    assert isinstance(categorical["impute"], SimpleImputer) and categorical["impute"].strategy == "most_frequent"
+    encoder = categorical["encode"]
+    assert isinstance(encoder, OneHotEncoder) and encoder.drop == "first" and encoder.handle_unknown == "ignore"
+    names = prep.get_feature_names_out()
+    assert winner == DEFAULT_LR and type(model) is LogisticRegression, "Expected the Task 12 default logistic winner."
+    check_is_fitted(model)
+    assert model.get_params() == LogisticRegression().get_params(), "Classifier settings differ from the winning recipe."
+    np.testing.assert_array_equal(model.classes_, [0, 1])
+    assert len(set(names)) == len(names) == model.n_features_in_ == 30
+    assert model.coef_.shape == (1, len(names)) and model.intercept_.shape == (1,)
+    assert np.isfinite(model.coef_).all() and np.isfinite(model.intercept_).all()
+    return names
+
+
+def check_reloaded_orders(pipeline: Pipeline, checkout: pd.DataFrame, labels: pd.Series,
+                          original: pd.DataFrame, original_flags: pd.Series,
+                          cutoff: float) -> tuple[pd.Series, np.ndarray, np.ndarray]:
+    """Compare both class probabilities and the inclusive business flags in original order."""
+    pd.testing.assert_index_equal(checkout.index, original.index)
+    pd.testing.assert_index_equal(checkout.index, original_flags.index)
+    actual = predict_checkout_classes(pipeline, checkout, labels)
+    columns = ["P(0)", "P(1)"]  # predict_checkout_classes maps model.classes_ to these columns.
+    expected = original[columns].to_numpy()
+    measured = actual[columns].to_numpy()
+    np.testing.assert_allclose(measured, expected, rtol=0, atol=1e-9,
+                               err_msg="Reload changed cancellation probabilities.")
+    flags = cancellation_flags(actual["P(1)"], cutoff)
+    np.testing.assert_array_equal(flags, original_flags.to_numpy(), err_msg="Reload changed business flags.")
+    return actual["P(1)"], flags, np.abs(measured - expected)
+
+
+def publish_cancel_pipeline(pipeline: Pipeline, winner: str, freq_counts: dict, checkout: pd.DataFrame,
+                            labels: pd.Series, original: pd.DataFrame, evidence: ThresholdEvidence) -> list[str]:
+    """Publish the exact Task 11 fit only after a verified round trip on the held-out orders."""
+    names = verify_final_pipeline(pipeline, winner, freq_counts)
+    contract = json.loads(THRESHOLD_PATH.read_text(encoding="utf-8"))
+    # Compare every key, value and JSON type to the contract regenerated from the training OOF sweep.
+    assert json.dumps(contract, sort_keys=True, allow_nan=False) == json.dumps(
+        evidence.contract, sort_keys=True, allow_nan=False), "Threshold contract differs from Task 14."
+    assert contract["model"] == winner and contract["decision_rule"] == DECISION_RULE and contract["positive_class"] == 1
+    cutoff = contract["threshold"]
+    assert type(cutoff) is float and cancellation_flags([cutoff], cutoff).item(), "Equality must flag an order."
+    assert list(checkout) == INPUTS and checkout.index.is_unique and len(checkout) == 2392
+    pd.testing.assert_index_equal(checkout.index, labels.index)
+    first = checkout.iloc[:5]
+    assert len(first) == 5
+
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=MODEL_PATH.parent) as directory:
+        staged = Path(directory) / MODEL_PATH.name
+        joblib.dump(pipeline, staged, compress=3)
+        size = staged.stat().st_size
+        assert 0 < size < 25_000_000, f"Cancellation pipeline size {size:,} bytes is outside the permitted range."
+        staged_digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+        restored = joblib.load(staged)  # Only the file just produced by this run is trusted.
+        np.testing.assert_array_equal(verify_final_pipeline(restored, winner, freq_counts), names)
+        # Stage 3 can reuse this fitted prefix directly, including its column order.
+        before = pipeline[:-1].transform(first)
+        after = restored[:-1].transform(first)
+        before = before.toarray() if issparse(before) else before
+        after = after.toarray() if issparse(after) else after
+        assert after.shape == (5, len(names)) and np.isfinite(after).all()
+        np.testing.assert_array_equal(after, before)
+        sample_scores, sample_flags, sample_diff = check_reloaded_orders(
+            restored, first, labels.iloc[:5], original.iloc[:5], evidence.flags.iloc[:5], cutoff)
+        all_scores, _, all_diff = check_reloaded_orders(restored, checkout, labels, original, evidence.flags, cutoff)
+        metrics, _ = evaluate_threshold(labels, all_scores, cutoff)
+        assert metrics == evidence.metrics, "Reloaded decisions no longer reproduce Task 14 metrics and cost."
+        ap = average_precision_score(labels, all_scores, pos_label=1)
+        np.testing.assert_allclose(ap, evidence.average_precision, rtol=0, atol=1e-12)
+        staged.replace(MODEL_PATH)
+
+    digest = hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest()
+    assert digest == staged_digest and MODEL_PATH.stat().st_size == size
+    table = pd.DataFrame({
+        "Order ID": first.index, "Original P(cancelled=1)": original["P(1)"].iloc[:5].to_numpy(),
+        "Reloaded P(cancelled=1)": sample_scores.to_numpy(), "Absolute difference": np.abs(
+            sample_scores.to_numpy() - original["P(1)"].iloc[:5].to_numpy()),
+        "Original threshold flag": evidence.flags.iloc[:5].to_numpy(), "Reloaded threshold flag": sample_flags.astype(int),
+    })
+    prevalence = labels.eq(1).mean()
+    model = restored.named_steps["model"]
+    return [
+        "## Task 16 — Final model artefact", "",
+        f"**{winner}** won by highest unrounded mean training-fold average precision. The complete fitted "
+        f"`{type(model).__name__}` pipeline from Tasks 11 and 14 was saved with joblib compression level 3. "
+        f"Estimator settings: `{json.dumps(model.get_params(), sort_keys=True)}`.", "",
+        f"`{MODEL_PATH.as_posix()}` contains {size:,} bytes ({size / 1_000_000:.6f} decimal MB). "
+        "Strictly under 25,000,000 bytes: PASS.", "",
+        f"SHA-256 of the published bytes: `{digest}`. This fingerprint identifies this file. "
+        "A different software environment can produce different serialized bytes.", "",
+        f"The fitted steps are `{' → '.join(restored.named_steps)}`. The feature transformer retains "
+        f"frequencies for {len(freq_counts):,} restaurants from {sum(freq_counts.values()):,} original training orders. "
+        f"The linear preprocessor maps {restored.named_steps['preprocess'].n_features_in_} engineered columns "
+        f"to {len(names)} transformed features. Fitted class order is `{model.classes_.tolist()}`, with 1 meaning cancelled.", "",
+        "### Reload verification", "",
+        table.to_markdown(index=False, floatfmt=(".0f", ".12f", ".12f", ".3e", ".0f", ".0f")), "",
+        f"Maximum absolute difference across both probability columns: {sample_diff.max():.10g} for the first five "
+        f"orders and {all_diff.max():.10g} for all {len(labels):,} held-out orders (rtol=0, atol=1e-9). "
+        f"All threshold flags matched Task 14 exactly, including the five-order check. The shared rule "
+        "also flagged a probability exactly equal to the cutoff.", "",
+        f"At the loaded threshold {cutoff:.2f}, the reloaded model reproduced TN {metrics['TN']}, FP {metrics['FP']}, "
+        f"FN {metrics['FN']} and TP {metrics['TP']}. Cost was INR {metrics['Total cost INR']:,} in total "
+        f"and INR {metrics['INR per 1,000']:,.2f} per 1,000 orders. Held-out AP was {ap:.8f}, "
+        f"{ap / prevalence:.3f} times the no-skill prevalence of {prevalence:.8f}. This comparison supplies "
+        "the AP reference for the later release gate.", "",
+        "### Inference and fitted preprocessing", "",
+        f"Load the trusted pipeline and `{THRESHOLD_PATH.as_posix()}`. Supply the raw checkout fields "
+        f"`{', '.join(INPUTS)}`. Identify class 1 in `classes_`, take its `predict_proba` column and apply "
+        "`src.thresholds.cancellation_flags` with the JSON threshold. The production flag includes equality. "
+        "The classifier’s `predict` method uses its default boundary.", "",
+        "Inference requires the importable `src/features.py` and its repository-relative "
+        "`data/restaurants.csv` lookup. Use the embedded training counts for every request. The pipeline "
+        "constructs features, imputes, scales and encodes them. The rider workload assumption from Task 10 "
+        "applies. Calibration for live orders has not been independently validated.", "",
+        f"The neural challenger can reuse `pipeline[:-1].transform(checkout_rows)`. The first five orders "
+        f"produced the same 5 × {len(names)} matrix in fitted feature order before and after reload.", "",
+        "**Never load a model artefact from an untrusted source.** Joblib uses pickle-based serialization "
+        "and can execute code while loading.", "",
+        "Task 16 checks passed. Part B Stage 2 verification is complete.", "",
+        "Part B Stage 3 remains pending.", "",
+    ]
 
 
 def main() -> None:
-    """Reproduce cancellation Tasks 9–15, including the separate XGBoost explanation fit."""
+    """Reproduce cancellation Tasks 9–16 and publish the verified final model."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -1034,7 +1194,9 @@ def main() -> None:
     assert default_fit.named_steps["model"].get_params() == recipe.named_steps["model"].get_params()
     oof_scores = cv_result.oof_probabilities[cv_result.winner]
     selection = select_cost_threshold(train, oof_scores)
-    rows.extend(threshold_report(selection, cv_result.winner, digest, train, oof_scores, test, default_predictions))
+    threshold_rows, threshold_evidence = threshold_report(
+        selection, cv_result.winner, digest, train, oof_scores, test, default_predictions)
+    rows.extend(threshold_rows)
     # The explanation booster uses the frozen Task 12 recipe. The logistic fit and threshold stay separate.
     train_inputs, test_inputs = checkout_inputs(train_orders), checkout_inputs(test_orders)
     pd.testing.assert_index_equal(train_inputs.index, train.index)
@@ -1047,6 +1209,9 @@ def main() -> None:
     booster_pipeline.fit(train_inputs, train)
     rows.extend(explain_cancel_booster(booster_pipeline, train_inputs, test_inputs, settings,
                                        cv_result.winner, selection.threshold))
+    rows[rows.index("Task 15 checks passed. Task 16 remains pending.")] = "Task 15 checks passed."
+    rows.extend(publish_cancel_pipeline(default_fit, cv_result.winner, freq_counts, test_inputs,
+                                        test, default_predictions, threshold_evidence))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
