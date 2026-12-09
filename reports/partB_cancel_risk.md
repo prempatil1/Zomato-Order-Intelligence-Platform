@@ -441,4 +441,80 @@ The assignment prices only false negatives and false positives on synthetic orde
 
 The numeric threshold, inclusive rule, costs and training provenance were saved in `models/cancel_threshold.json`. Reload verification passed and reproduced every held-out flag.
 
-Task 14 checks passed. Tasks 15–16 remain pending.
+Task 14 checks passed.
+
+## Task 15 — Explanation with SHAP
+
+The explanation model is a separate full-training weighted XGBoost fit (XGBoost 3.4.1, SHAP 0.54.1). Its Task 12 settings are `{'n_estimators': 200, 'max_depth': 3, 'learning_rate': 0.1, 'objective': 'binary:logistic', 'eval_metric': 'logloss', 'tree_method': 'hist', 'device': 'cpu', 'random_state': 42, 'n_jobs': 2, 'scale_pos_weight': 14.284345047923322}`; all other estimator settings use their defaults. The positive-class weight is the ratio of original training negatives to positives.
+
+The shared checkout pipeline produced 9,568 × 35 training and 2,392 × 35 test matrices from 19 engineered features. Median and mode imputation and full one-hot encoding were fitted only on training orders. Numeric inputs are unscaled. Restaurant counts come from training, and rider load assumes a checkout workload snapshot.
+
+Exact Tree SHAP uses the fitted booster's tree-path statistics with raw model output and no held-out background data. The base value is its reference log-odds margin. Each signed attribution adds to that margin. The sigmoid converts the resulting margin into a model probability.
+
+Across all held-out orders the maximum absolute difference between sigmoid(raw margin) and the pipeline's class-1 probability was 7.770615151e-08 (absolute tolerance 1e-7).
+
+### Global importance on training orders
+
+Each magnitude averages the absolute raw-margin contribution over every original training order. Ranking uses full precision, with transformed feature name breaking exact ties. It measures average strength across orders and does not specify a direction.
+
+| Rank | Transformed feature | Meaning | Mean absolute SHAP |
+| ---: | --- | --- | ---: |
+| 1 | `numeric__rider_load` | current rider workload (orders) | 0.50419146 |
+| 2 | `numeric__distance_km` | delivery distance (km) | 0.48945326 |
+| 3 | `numeric__order_value_inr` | basket value (INR) | 0.47893944 |
+| 4 | `categorical__payment_mode_cod` | payment mode is cod (1 if yes) | 0.42597982 |
+| 5 | `numeric__promo_used` | promotion used (1 if yes) | 0.27218580 |
+
+### Local explanations on held-out orders
+
+The median of all held-out XGBoost scores was 0.2573396116. Maximum and minimum scores reserve their orders first, then the closest remaining score to the median is selected. Exact ties use the smallest order ID available. A collision between first-choice IDs occurred: no.
+
+| Risk example | Order ID | Predicted probability | Base value | Sum of all SHAP values | Reconstructed raw margin | Actual raw margin | Absolute difference | Check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Highest | 106784 | 0.9649968743 | -0.0017715960 | +3.3184591104 | +3.3166875144 | +3.3166885376 | 1.023232471e-06 | PASS |
+| Median | 104117 | 0.2572911084 | -0.0017715960 | -1.0583235642 | -1.0600951603 | -1.0600959063 | 7.459893823e-07 | PASS |
+| Lowest | 104266 | 0.0006894729 | -0.0017715960 | -7.2771180497 | -7.2788896457 | -7.2788934708 | 3.825058229e-06 | PASS |
+
+Maximum absolute raw-margin difference: 3.825058229e-06 (absolute tolerance 1e-4, relative tolerance zero).
+
+#### Highest risk — order 106784
+
+| Transformed feature | Estimator input | Meaning | Signed SHAP | Margin direction |
+| --- | --- | --- | ---: | --- |
+| `numeric__distance_km` | 10.77 | delivery distance (km) | +1.0120525360 | raised |
+| `categorical__payment_mode_cod` | 1 | payment mode is cod (1 if yes) | +0.7226178646 | raised |
+| `numeric__rider_load` | 4 | current rider workload (orders) | +0.5354183912 | raised |
+
+All remaining features summed to +1.0483703185 margin units.
+
+For order 106784, a delivery distance (km) of 10.77 raised the score, the payment mode matching cod raised the score, and a current rider workload (orders) of 4 raised the score relative to the explanation model’s baseline.
+
+#### Median risk — order 104117
+
+| Transformed feature | Estimator input | Meaning | Signed SHAP | Margin direction |
+| --- | --- | --- | ---: | --- |
+| `numeric__distance_km` | 0.4 | delivery distance (km) | -0.9600086212 | lowered |
+| `numeric__rider_load` | 1 | current rider workload (orders) | -0.7472060323 | lowered |
+| `categorical__payment_mode_cod` | 1 | payment mode is cod (1 if yes) | +0.6994449496 | raised |
+
+All remaining features summed to -0.0505538604 margin units.
+
+For order 104117, a delivery distance (km) of 0.4 lowered the score, a current rider workload (orders) of 1 lowered the score, and the payment mode matching cod raised the score relative to the explanation model’s baseline.
+
+#### Lowest risk — order 104266
+
+| Transformed feature | Estimator input | Meaning | Signed SHAP | Margin direction |
+| --- | --- | --- | ---: | --- |
+| `numeric__avg_prep_min` | 30.9 | historical restaurant preparation time (minutes) | -1.7817730904 | lowered |
+| `numeric__rider_load` | 0 | current rider workload (orders) | -1.4227917194 | lowered |
+| `numeric__promo_used` | 1 | promotion used (1 if yes) | -1.1917635202 | lowered |
+
+All remaining features summed to -2.8807897196 margin units.
+
+For order 104266, a historical restaurant preparation time (minutes) of 30.9 lowered the score, a current rider workload (orders) of 0 lowered the score, and a promotion used (1 if yes) of 1 lowered the score relative to the explanation model’s baseline.
+
+These attributions describe the fitted model on synthetic orders. Correlated inputs, derived features, individual one-hot indicators and the tree-path reference can influence how credit is distributed. Class weighting affects the scores, and live calibration has not been established. The explanations provide no causal evidence.
+
+The selected Stage 2 classifier remains **Default logistic** with its verified threshold of 0.13. The explanation booster supplies no deployment decisions.
+
+Task 15 checks passed. Task 16 remains pending.

@@ -1,4 +1,4 @@
-"""Run cancellation-risk Tasks 9–14 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–15 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
@@ -26,6 +26,7 @@ from sklearn.tree import DecisionTreeClassifier, export_text
 from sklearn.utils.class_weight import compute_class_weight
 from xgboost import XGBClassifier
 
+from src.cancel_explanations import explain_cancel_booster
 from src.features import CATEGORICAL, INPUTS, NUMERIC, build_features, make_feature_pipeline
 from src.thresholds import DECISION_RULE, cancellation_flags
 
@@ -826,6 +827,11 @@ def select_cost_threshold(train_labels: pd.Series, oof_scores: pd.Series) -> Thr
 def save_threshold(payload: dict, scores: pd.Series, flags: pd.Series) -> None:
     """Validate the serialized training contract and held-out flag equality before atomic publication."""
     pd.testing.assert_index_equal(scores.index, flags.index)
+    if THRESHOLD_PATH.is_file():
+        checkpoint = json.loads(THRESHOLD_PATH.read_text(encoding="utf-8"))
+        assert checkpoint == payload, "Regenerated threshold contract differs from the existing artefact."
+        np.testing.assert_array_equal(cancellation_flags(scores, checkpoint["threshold"]), flags.to_numpy())
+        return
     THRESHOLD_PATH.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=THRESHOLD_PATH.parent) as directory:
         staged = Path(directory) / THRESHOLD_PATH.name
@@ -864,6 +870,9 @@ def threshold_report(selection: ThresholdSelection, winner: str, digest: str, tr
     test_ap = average_precision_score(test_labels, scores, pos_label=1)
     pooled_ap = average_precision_score(train_labels, oof_scores, pos_label=1)
     assert 0 <= test_ap <= 1 and 0 <= pooled_ap <= 1
+    assert threshold == 0.13 and sweep.at[threshold, "Total cost INR"] == 54510
+    np.testing.assert_array_equal([selected[key] for key in ("TN", "FP", "FN", "TP")], [2003, 232, 76, 81])
+    np.testing.assert_allclose(test_ap, 0.33446011, rtol=0, atol=0.5e-8)
 
     oof_comparison = sweep.loc[[threshold, 0.5]].reset_index()
     oof_comparison.insert(0, "Rule", ["Selected", "Fixed"])
@@ -931,13 +940,13 @@ def threshold_report(selection: ThresholdSelection, winner: str, digest: str, tr
         "can make the minimum observed OOF cost optimistic.", "",
         f"The numeric threshold, inclusive rule, costs and training provenance were saved in "
         f"`{THRESHOLD_PATH.as_posix()}`. Reload verification passed and reproduced every held-out flag.", "",
-        "Task 14 checks passed. Tasks 15–16 remain pending.", "",
+        "Task 14 checks passed.", "",
     ])
     return rows
 
 
 def main() -> None:
-    """Reproduce cancellation Tasks 9–14 and save the verified cost-selected threshold."""
+    """Reproduce cancellation Tasks 9–15, including the separate XGBoost explanation fit."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -1026,6 +1035,18 @@ def main() -> None:
     oof_scores = cv_result.oof_probabilities[cv_result.winner]
     selection = select_cost_threshold(train, oof_scores)
     rows.extend(threshold_report(selection, cv_result.winner, digest, train, oof_scores, test, default_predictions))
+    # The explanation booster uses the frozen Task 12 recipe. The logistic fit and threshold stay separate.
+    train_inputs, test_inputs = checkout_inputs(train_orders), checkout_inputs(test_orders)
+    pd.testing.assert_index_equal(train_inputs.index, train.index)
+    pd.testing.assert_index_equal(test_inputs.index, test.index)
+    booster_pipeline = make_cancel_candidate(BOOSTER, freq_counts, train)
+    ratio = training.negative / training.positive
+    settings = {**BOOSTER_SETTINGS, "scale_pos_weight": ratio}
+    params = booster_pipeline.named_steps["model"].get_params()
+    assert all(params[key] == value for key, value in settings.items()) and params["early_stopping_rounds"] is None
+    booster_pipeline.fit(train_inputs, train)
+    rows.extend(explain_cancel_booster(booster_pipeline, train_inputs, test_inputs, settings,
+                                       cv_result.winner, selection.threshold))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
