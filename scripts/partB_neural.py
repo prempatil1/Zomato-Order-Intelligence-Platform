@@ -1,4 +1,4 @@
-"""Verify neural challenger Tasks 17–18 from the repository root with python -m scripts.partB_neural."""
+"""Verify neural challenger Tasks 17–19 from the repository root with python -m scripts.partB_neural."""
 
 import hashlib
 import math
@@ -12,14 +12,19 @@ import numpy as np
 import pandas as pd
 import torch
 from scipy.sparse import issparse, sparray, spmatrix
+from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from torch import nn
+from torch.utils.data import DataLoader, RandomSampler, SequentialSampler, TensorDataset
 
 from scripts.partB_cancel import (
     DEFAULT_LR, MODEL_PATH, TRAIN_PATH, TRAIN_SHA256, read_labels, verify_final_pipeline,
 )
 from src.features import CATEGORICAL, INPUTS, NUMERIC
-from src.neural import CancellationMLP, make_adam, make_cancellation_loss
+from src.neural import (
+    CancellationMLP, TrainingEpoch, ValidationEpoch, evaluate_validation, make_adam,
+    make_cancellation_loss, train_one_epoch,
+)
 
 
 REPORT_PATH = Path("reports/partB_neural_challenger.md")
@@ -390,12 +395,242 @@ def verify_loss_and_optimizer(model: CancellationMLP, targets: torch.Tensor, par
         "statistics and batch counters compared equal to their pre-diagnostic snapshots. Model gradients "
         "remained `None` and Adam's per-parameter state remained empty. The network is still untrained. "
         "The synthetic checks establish loss behavior only. Predictive performance remains unmeasured.", "",
-        "Task 18 checks passed. Tasks 19–21 remain pending.", "",
+        "Task 18 checks passed.", "",
+    ])
+
+
+@dataclass(frozen=True)
+class InternalOrders:
+    """One internal partition, with IDs in the same row order as both tensors."""
+
+    features: torch.Tensor
+    targets: torch.Tensor
+    order_ids: pd.Index
+    negatives: int
+    positives: int
+
+
+def split_training_orders(data: TrainingInputs) -> tuple[InternalOrders, InternalOrders]:
+    """Split original training positions once and check the selected tensors against their IDs."""
+    positions = np.arange(len(data.order_ids))
+    assert len(positions) == 9568 and data.order_ids.is_unique
+    fit_positions, val_positions = train_test_split(
+        positions, test_size=0.2, random_state=SEED, stratify=data.targets[:, 0].numpy(),
+    )
+    assert not np.intersect1d(fit_positions, val_positions).size, "Internal positions overlap."
+    np.testing.assert_array_equal(np.sort(np.concatenate([fit_positions, val_positions])), positions)
+
+    partitions = []
+    for selected, expected in [(fit_positions, (7654, 7153, 501)), (val_positions, (1914, 1789, 125))]:
+        indices = torch.from_numpy(selected).long()
+        features = data.features.index_select(0, indices)
+        targets = data.targets.index_select(0, indices)
+        ids = data.order_ids.take(selected)
+        assert ids.is_unique and not ids.hasnans
+        # Recover the original positions by ID and verify the feature and target rows together.
+        recovered = data.order_ids.get_indexer(ids)
+        np.testing.assert_array_equal(recovered, selected)
+        assert torch.equal(features, data.features[recovered]) and torch.equal(targets, data.targets[recovered])
+        assert features.shape == (len(ids), 30) and targets.shape == (len(ids), 1)
+        for tensor in (features, targets):
+            assert tensor.dtype == torch.float32 and tensor.device.type == "cpu" and torch.isfinite(tensor).all()
+        negatives = (targets == 0).sum().item()
+        positives = (targets == 1).sum().item()
+        assert (len(ids), negatives, positives) == expected, "Internal stratification checkpoint differs."
+        partitions.append(InternalOrders(features, targets, ids, negatives, positives))
+    fitting, validation = partitions
+    assert fitting.order_ids.intersection(validation.order_ids).empty, "An order ID appears in both subsets."
+    return fitting, validation
+
+
+def make_loaders(fitting: InternalOrders, validation: InternalOrders) -> tuple[DataLoader, DataLoader]:
+    """Create paired datasets once, giving the fitting sampler its own advancing CPU generator."""
+    generator = torch.Generator(device="cpu").manual_seed(SEED)
+    fit_loader = DataLoader(
+        TensorDataset(fitting.features, fitting.targets), batch_size=256, shuffle=True,
+        drop_last=False, num_workers=0, generator=generator,
+    )
+    val_loader = DataLoader(
+        TensorDataset(validation.features, validation.targets), batch_size=256, shuffle=False,
+        drop_last=False, num_workers=0,
+    )
+    sampler = fit_loader.sampler
+    assert isinstance(sampler, RandomSampler) and not sampler.replacement
+    assert sampler.generator is generator and sampler.num_samples == len(fitting.order_ids)
+    assert isinstance(val_loader.sampler, SequentialSampler)
+    return fit_loader, val_loader
+
+
+def adam_step_counts(optimizer: torch.optim.Adam) -> dict[int, float]:
+    """Read the step counter for each initialized parameter, keyed by tensor identity."""
+    return {id(parameter): state["step"].item() for parameter, state in optimizer.state.items()}
+
+
+def verify_updates(model: CancellationMLP, optimizer: torch.optim.Adam, before: dict[str, torch.Tensor],
+                   epoch: TrainingEpoch, expected_parameters: int) -> pd.DataFrame:
+    """Compare trained tensors, Adam counters and both BatchNorm layers with the initialized checkpoint."""
+    parameters = {name: p for name, p in model.named_parameters() if p.requires_grad}
+    scalar_count = sum(p.numel() for p in parameters.values())
+    assert scalar_count == expected_parameters
+    deltas = []
+    for name, parameter in parameters.items():
+        current = parameter.detach()
+        assert torch.isfinite(current).all().item(), f"Non-finite parameter after training: {name}."
+        deltas.append((current - before[name]).abs().max().item())
+    changed = sum(delta > 0 for delta in deltas)
+    assert changed > 0, "Adam did not change any trainable model tensor."
+    counters = adam_step_counts(optimizer)
+    assert counters.keys() == {id(p) for p in parameters.values()}, "Adam state membership differs."
+    assert set(counters.values()) == {epoch.optimizer_steps}, "Adam step counters disagree with batch updates."
+    rows = [
+        ("Trainable scalar parameters", str(scalar_count)),
+        ("Trainable tensors changed", f"{changed} of {len(parameters)}"),
+        ("Maximum absolute parameter change", f"{max(deltas):.10g}"),
+        ("Adam parameters with state", str(len(counters))),
+        ("Adam steps per parameter", str(int(min(counters.values())))),
+    ]
+    for name, layer in model.named_modules():
+        if isinstance(layer, nn.BatchNorm1d):
+            initial = before[f"{name}.num_batches_tracked"].item()
+            current = layer.num_batches_tracked.item()
+            assert current - initial == len(epoch.batch_sizes), f"Unexpected BatchNorm batch count for {name}."
+            assert torch.isfinite(layer.running_mean).all() and torch.isfinite(layer.running_var).all()
+            assert (layer.running_var >= 0).all(), f"Invalid BatchNorm running variance for {name}."
+            rows.append((f"BatchNorm {name} batch counter", f"{initial} → {current}"))
+    return pd.DataFrame(rows, columns=["Update check", "Observed"])
+
+
+def verify_validation(model: CancellationMLP, loader: DataLoader, criterion: nn.BCEWithLogitsLoss,
+                      optimizer: torch.optim.Adam) -> ValidationEpoch:
+    """Evaluate once and verify that the trained state, accumulated gradients and Adam counters stay fixed."""
+    before = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+    gradients = {name: None if p.grad is None else p.grad.detach().clone() for name, p in model.named_parameters()}
+    steps = adam_step_counts(optimizer)
+    result = evaluate_validation(model, loader, criterion)
+    after = model.state_dict()
+    assert after.keys() == before.keys()
+    for name, tensor in after.items():
+        assert torch.equal(tensor, before[name]), f"Validation changed model state: {name}."
+    for name, p in model.named_parameters():
+        previous = gradients[name]
+        if previous is None:
+            assert p.grad is None, f"Validation created a gradient for {name}."
+        else:
+            assert p.grad is not None and torch.equal(p.grad, previous), f"Validation changed a gradient for {name}."
+    assert adam_step_counts(optimizer) == steps, "Adam advanced during validation."
+    return result
+
+
+def run_demonstration(model: CancellationMLP, data: TrainingInputs, parameter_count: int) -> str:
+    """Train the verified initial model for exactly one epoch and report the internal validation evidence."""
+    fitting, validation = split_training_orders(data)
+    fit_loader, val_loader = make_loaders(fitting, validation)
+    criterion = make_cancellation_loss(fitting.targets)
+    weight = criterion.pos_weight
+    fit_ratio = fitting.negatives / fitting.positives
+    assert weight.shape == (1,) and weight.dtype == torch.float32 and weight.device.type == "cpu"
+    assert torch.equal(weight, fitting.targets.new_tensor([fit_ratio])), "Incorrect fitting-only loss weight."
+    optimizer = make_adam(model)
+    assert not optimizer.state and all(p.grad is None for p in model.parameters())
+    before = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+    print(f"Starting demonstration epoch 1 on {len(fitting.order_ids):,} fitting orders.", flush=True)
+    training = train_one_epoch(model, fit_loader, criterion, optimizer)
+    assert training.batch_sizes == (256,) * 29 + (230,), "Unexpected fitting batch sizes."
+    updates = verify_updates(model, optimizer, before, training, parameter_count)
+    print(f"Completed {training.optimizer_steps} updates. Evaluating {len(validation.order_ids):,} orders.", flush=True)
+    evaluated = verify_validation(model, val_loader, criterion, optimizer)
+    assert evaluated.batch_sizes == (256,) * 7 + (122,), "Unexpected validation batch sizes."
+    assert torch.equal(evaluated.targets, validation.targets)
+
+    split_rows = []
+    loader_rows = []
+    for name, subset, loader, result in [
+        ("Fitting", fitting, fit_loader, training),
+        ("Validation", validation, val_loader, evaluated),
+    ]:
+        n = len(subset.order_ids)
+        split_rows.append((name, n, subset.negatives, f"{subset.negatives / n:.6%}", subset.positives,
+                           f"{subset.positives / n:.6%}", str(tuple(subset.features.shape)),
+                           str(tuple(subset.targets.shape))))
+        loader_rows.append((name, type(loader.sampler).__name__, isinstance(loader.sampler, RandomSampler),
+                            loader.batch_size, loader.drop_last, loader.num_workers, len(result.batch_sizes),
+                            result.batch_sizes.count(loader.batch_size), result.batch_sizes[-1], result.rows))
+    split_table = pd.DataFrame(split_rows, columns=[
+        "Partition", "Orders", "Negatives", "Negative share", "Positives", "Positive share", "Features", "Targets",
+    ])
+    loader_table = pd.DataFrame(loader_rows, columns=[
+        "Partition", "Sampler", "Shuffle", "Batch size", "Drop last", "Workers", "Batches", "Full batches",
+        "Last batch", "Orders processed",
+    ])
+    lr = optimizer.param_groups[0]["lr"]
+    metrics = pd.DataFrame([(1, training.loss, evaluated.loss, evaluated.average_precision, lr, training.optimizer_steps)],
+                          columns=["Epoch", "Training weighted BCE", "Validation weighted BCE", "Validation AP",
+                                   "Learning rate", "Optimizer steps"])
+    full_ratio = (data.targets == 0).sum().item() / (data.targets == 1).sum().item()
+    print(f"Epoch 1: training BCE {training.loss:.8f}, validation BCE {evaluated.loss:.8f}, "
+          f"validation AP {evaluated.average_precision:.8f}, prevalence {evaluated.no_skill_ap:.8f}, lr {lr:g}.")
+    return "\n".join([
+        "## Task 19 — Mini-batch training and validation", "",
+        "### Internal split and data integrity", "",
+        f"The prepared tensors came from the original {len(data.order_ids):,} training orders in "
+        f"`{TRAIN_PATH.as_posix()}` (SHA-256 `{data.training_digest}`). The runner split row positions "
+        f"once with scikit-learn's `train_test_split`, stratifying on `cancelled` with seed {SEED} "
+        "and reserving 20% for validation. The positions covered every original row exactly once. "
+        "The subsets had unique, disjoint order IDs. Looking up their IDs reproduced their features "
+        "and targets in order. Both tensors retained finite CPU float32 values.", "",
+        split_table.to_markdown(index=False), "",
+        "The assignment requires the fitted Stage 2 preprocessing. Its unsupervised statistics include "
+        "all original training orders, including the internal validation rows. The original Part A "
+        "test partition remains reserved for final evaluation.", "",
+        "### Fitting-only class weighting", "",
+        f"The fitting negative-to-positive ratio was {fitting.negatives:,} / {fitting.positives:,} = "
+        f"{fit_ratio:.15f}. The configured float32 weight was {weight.item():.15f}. The Task 18 reference "
+        f"of {full_ratio:.15f} used the full training class counts. Stratification preserves class shares "
+        "approximately, so the fitting subset has a slightly different ratio. The fitting and validation "
+        "losses used the same criterion constructed exclusively from the fitting labels.", "",
+        "### DataLoader configuration", "",
+        loader_table.to_markdown(index=False), "",
+        "Each dataset pairs a feature row with its target. Mini-batches let Adam update after a group of "
+        "orders. The fitting sampler shuffles without replacement to vary batch composition. Its CPU generator "
+        f"is seeded once with {SEED}. Sequential validation preserves the stored order IDs. Both loaders "
+        "include their final partial batch.", "",
+        "### Five-step training loop", "",
+        "Training mode enables BatchNorm to update its running statistics. Each batch followed these steps.", "",
+        "1. Clear gradients left by the preceding batch.",
+        "2. Pass features through the network to produce one raw logit per order.",
+        "3. Compute mean fitting-weighted binary cross-entropy against the batch targets.",
+        "4. Backpropagate the loss to calculate a gradient for each trainable tensor.",
+        "5. Apply one Adam update using those gradients.", "",
+        f"Epoch 1 completed {training.optimizer_steps} updates. The runner multiplied each mean batch "
+        "loss by its batch size, summed these contributions and divided by the processed row count. "
+        "The training loss summarizes predictions from successive model states during the epoch.", "",
+        "### Parameter updates", "",
+        updates.to_markdown(index=False, disable_numparse=True), "",
+        "Every trainable tensor received finite gradients in every batch and remained finite after fitting. "
+        "Adam's per-parameter counters matched the completed updates. Both BatchNorm layers retained finite "
+        "running means and nonnegative finite running variances.", "",
+        "### Validation evaluation", "",
+        f"Evaluation used the fixed post-epoch weights and sample-weighted loss over {evaluated.rows:,} orders "
+        f"in {len(evaluated.batch_sizes)} batches. The runner computed class-1 average precision once over "
+        "the complete set of sigmoid probabilities. The no-skill AP reference was the observed positive "
+        f"prevalence, {evaluated.no_skill_ap:.8f}. All logits, probabilities and losses were finite. "
+        f"Probabilities ranged from {evaluated.probabilities.min().item():.8f} to "
+        f"{evaluated.probabilities.max().item():.8f}. Collected targets matched the stored validation order.", "",
+        "Evaluation mode fixed BatchNorm statistics and inference mode disabled gradient tracking for all "
+        "forward passes. Model parameters, BatchNorm buffers, existing gradients and Adam step counters "
+        "matched the snapshots taken immediately before validation.", "",
+        "### One-epoch training-loop verification", "",
+        metrics.to_markdown(index=False, floatfmt=(".0f", ".8f", ".8f", ".8f", ".6f", ".0f")), "",
+        "### Limitations and next steps", "",
+        "One epoch verifies the training and evaluation machinery. Final model selection requires a separate "
+        "run. Task 20 will start from fresh seed-42 initialization with the same split and epoch functions, "
+        "then add scheduling and validation-AP early stopping. Its epoch budget starts at zero.", "",
+        "Task 19 checks passed. Tasks 20–21 remain pending.", "",
     ])
 
 
 def main() -> None:
-    """Verify the architecture, loss and optimizer before publishing both report sections."""
+    """Verify the initialized model and loss, then run one training and validation demonstration."""
     pipeline, names, model_digest = load_stage2_pipeline()
     data = prepare_training_inputs(pipeline, names)
     random.seed(SEED)
@@ -408,8 +643,10 @@ def main() -> None:
     logits = verify_forward(model, sample)
     report = render_report(data, pipeline, model_digest, counts, manual_total, torch_total, sample, logits)
     report += "\n" + verify_loss_and_optimizer(model, data.targets, torch_total)
+    print(f"Tasks 17 and 18 passed. Parameter counts agree: manual {manual_total:,}, PyTorch {torch_total:,}.")
+    report += "\n" + run_demonstration(model, data, torch_total)
     REPORT_PATH.write_text(report, encoding="utf-8")
-    print(report)
+    print(f"Task 19 checks passed. Wrote {REPORT_PATH.as_posix()}.")
 
 
 if __name__ == "__main__":

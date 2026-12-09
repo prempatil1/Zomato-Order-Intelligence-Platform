@@ -159,4 +159,74 @@ The initial learning rate sets the step scale and was chosen before training. Be
 
 Adam registered every trainable tensor exactly once. All model parameters, BatchNorm running statistics and batch counters compared equal to their pre-diagnostic snapshots. Model gradients remained `None` and Adam's per-parameter state remained empty. The network is still untrained. The synthetic checks establish loss behavior only. Predictive performance remains unmeasured.
 
-Task 18 checks passed. Tasks 19–21 remain pending.
+Task 18 checks passed.
+
+## Task 19 — Mini-batch training and validation
+
+### Internal split and data integrity
+
+The prepared tensors came from the original 9,568 training orders in `data/train.csv` (SHA-256 `6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411`). The runner split row positions once with scikit-learn's `train_test_split`, stratifying on `cancelled` with seed 42 and reserving 20% for validation. The positions covered every original row exactly once. The subsets had unique, disjoint order IDs. Looking up their IDs reproduced their features and targets in order. Both tensors retained finite CPU float32 values.
+
+| Partition   |   Orders |   Negatives | Negative share   |   Positives | Positive share   | Features   | Targets   |
+|:------------|---------:|------------:|:-----------------|------------:|:-----------------|:-----------|:----------|
+| Fitting     |     7654 |        7153 | 93.454403%       |         501 | 6.545597%        | (7654, 30) | (7654, 1) |
+| Validation  |     1914 |        1789 | 93.469175%       |         125 | 6.530825%        | (1914, 30) | (1914, 1) |
+
+The assignment requires the fitted Stage 2 preprocessing. Its unsupervised statistics include all original training orders, including the internal validation rows. The original Part A test partition remains reserved for final evaluation.
+
+### Fitting-only class weighting
+
+The fitting negative-to-positive ratio was 7,153 / 501 = 14.277445109780439. The configured float32 weight was 14.277444839477539. The Task 18 reference of 14.284345047923322 used the full training class counts. Stratification preserves class shares approximately, so the fitting subset has a slightly different ratio. The fitting and validation losses used the same criterion constructed exclusively from the fitting labels.
+
+### DataLoader configuration
+
+| Partition   | Sampler           | Shuffle   |   Batch size | Drop last   |   Workers |   Batches |   Full batches |   Last batch |   Orders processed |
+|:------------|:------------------|:----------|-------------:|:------------|----------:|----------:|---------------:|-------------:|-------------------:|
+| Fitting     | RandomSampler     | True      |          256 | False       |         0 |        30 |             29 |          230 |               7654 |
+| Validation  | SequentialSampler | False     |          256 | False       |         0 |         8 |              7 |          122 |               1914 |
+
+Each dataset pairs a feature row with its target. Mini-batches let Adam update after a group of orders. The fitting sampler shuffles without replacement to vary batch composition. Its CPU generator is seeded once with 42. Sequential validation preserves the stored order IDs. Both loaders include their final partial batch.
+
+### Five-step training loop
+
+Training mode enables BatchNorm to update its running statistics. Each batch followed these steps.
+
+1. Clear gradients left by the preceding batch.
+2. Pass features through the network to produce one raw logit per order.
+3. Compute mean fitting-weighted binary cross-entropy against the batch targets.
+4. Backpropagate the loss to calculate a gradient for each trainable tensor.
+5. Apply one Adam update using those gradients.
+
+Epoch 1 completed 30 updates. The runner multiplied each mean batch loss by its batch size, summed these contributions and divided by the processed row count. The training loss summarizes predictions from successive model states during the epoch.
+
+### Parameter updates
+
+| Update check                      | Observed      |
+|:----------------------------------|:--------------|
+| Trainable scalar parameters       | 4289          |
+| Trainable tensors changed         | 10 of 10      |
+| Maximum absolute parameter change | 0.02821578272 |
+| Adam parameters with state        | 10            |
+| Adam steps per parameter          | 30            |
+| BatchNorm layers.1 batch counter  | 0 → 30        |
+| BatchNorm layers.4 batch counter  | 0 → 30        |
+
+Every trainable tensor received finite gradients in every batch and remained finite after fitting. Adam's per-parameter counters matched the completed updates. Both BatchNorm layers retained finite running means and nonnegative finite running variances.
+
+### Validation evaluation
+
+Evaluation used the fixed post-epoch weights and sample-weighted loss over 1,914 orders in 8 batches. The runner computed class-1 average precision once over the complete set of sigmoid probabilities. The no-skill AP reference was the observed positive prevalence, 0.06530825. All logits, probabilities and losses were finite. Probabilities ranged from 0.09994697 to 0.91497719. Collected targets matched the stored validation order.
+
+Evaluation mode fixed BatchNorm statistics and inference mode disabled gradient tracking for all forward passes. Model parameters, BatchNorm buffers, existing gradients and Adam step counters matched the snapshots taken immediately before validation.
+
+### One-epoch training-loop verification
+
+|   Epoch |   Training weighted BCE |   Validation weighted BCE |   Validation AP |   Learning rate |   Optimizer steps |
+|--------:|------------------------:|--------------------------:|----------------:|----------------:|------------------:|
+|       1 |              1.33789214 |                1.23057113 |      0.11911642 |        0.001000 |                30 |
+
+### Limitations and next steps
+
+One epoch verifies the training and evaluation machinery. Final model selection requires a separate run. Task 20 will start from fresh seed-42 initialization with the same split and epoch functions, then add scheduling and validation-AP early stopping. Its epoch budget starts at zero.
+
+Task 19 checks passed. Tasks 20–21 remain pending.
