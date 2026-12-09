@@ -1,6 +1,7 @@
-"""Verify the Task 17 architecture from the repository root with python -m scripts.partB_neural."""
+"""Verify neural challenger Tasks 17–18 from the repository root with python -m scripts.partB_neural."""
 
 import hashlib
+import math
 import platform
 import random
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from scripts.partB_cancel import (
     DEFAULT_LR, MODEL_PATH, TRAIN_PATH, TRAIN_SHA256, read_labels, verify_final_pipeline,
 )
 from src.features import CATEGORICAL, INPUTS, NUMERIC
-from src.neural import CancellationMLP
+from src.neural import CancellationMLP, make_adam, make_cancellation_loss
 
 
 REPORT_PATH = Path("reports/partB_neural_challenger.md")
@@ -231,12 +232,170 @@ def render_report(
         "| Parameters and BatchNorm buffers | Exactly equal before and after evaluation |", "",
         "Evaluation mode kept the BatchNorm running statistics fixed. Inference mode disabled gradient "
         "tracking. These checks establish the forward-pass contract before training.", "",
-        "Task 17 checks passed. Tasks 18–21 remain pending.", "",
+        "Task 17 checks passed.", "",
+    ])
+
+
+def comparison_table(measurements: list[tuple[str, float, float]]) -> pd.DataFrame:
+    """Check float32 measurements against independently calculated values and retain the differences."""
+    rows = []
+    for case, expected, observed in measurements:
+        difference = abs(observed - expected)
+        passed = math.isfinite(observed) and math.isclose(observed, expected, rel_tol=1e-6, abs_tol=1e-6)
+        rows.append((case, expected, observed, difference, "PASS" if passed else "FAIL"))
+    table = pd.DataFrame(rows, columns=["Case", "Expected", "PyTorch", "Absolute difference", "Check"])
+    failures = table.loc[table["Check"] == "FAIL"]
+    assert failures.empty, f"Numerical verification failed:\n{failures.to_string(index=False)}"
+    return table
+
+
+def verify_loss_values(loss: nn.BCEWithLogitsLoss) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Check the zero-logit identities and measure individual losses at both confident extremes."""
+    weight = loss.pos_weight
+    targets = weight.new_tensor([[0.0], [1.0]])
+    zeros = torch.zeros_like(targets)
+    log_two = math.log(2.0)
+    weighted_log_two = weight.item() * log_two
+    unweighted = nn.BCEWithLogitsLoss(reduction="mean")
+    comparisons = comparison_table([
+        ("Zero logit, negative", log_two, loss(zeros[:1], targets[:1]).item()),
+        ("Zero logit, positive, unweighted", log_two, unweighted(zeros[1:], targets[1:]).item()),
+        ("Zero logit, positive, weighted", weighted_log_two, loss(zeros[1:], targets[1:]).item()),
+        ("Zero logits, mixed batch mean", (log_two + weighted_log_two) / 2, loss(zeros, targets).item()),
+    ])
+
+    extremes = []
+    for logit, label in [(100, 1), (100, 0), (-100, 0), (-100, 1)]:
+        measured = loss(weight.new_tensor([[logit]]), weight.new_tensor([[label]])).item()
+        assert math.isfinite(measured), f"Non-finite loss at logit {logit} with target {label}."
+        extremes.append((logit, label, measured, math.isfinite(measured)))
+    return comparisons, pd.DataFrame(extremes, columns=["Logit", "Target", "Weighted loss", "Finite"])
+
+
+def verify_loss_gradients(loss: nn.BCEWithLogitsLoss) -> pd.DataFrame:
+    """Differentiate only independent synthetic logits, each with probability one half."""
+    weight = loss.pos_weight
+    targets = weight.new_tensor([[0.0], [1.0]])
+    logits = torch.zeros_like(targets, requires_grad=True)
+    (gradient,) = torch.autograd.grad(loss(logits, targets), logits)
+    assert gradient.shape == logits.shape and torch.isfinite(gradient).all().item()
+    negative, positive = gradient[:, 0].tolist()
+    assert negative > 0 and positive < 0, "Unexpected gradient direction for a binary target."
+    assert math.isclose(abs(positive) / negative, weight.item(), rel_tol=1e-6, abs_tol=1e-6), (
+        "The gradient magnitude ratio must equal the positive weight at zero logits."
+    )
+    batch_size = targets.numel()
+    return comparison_table([
+        ("Negative target (+)", 0.5 / batch_size, negative),
+        ("Positive target (−)", -weight.item() * 0.5 / batch_size, positive),
+    ])
+
+
+def verify_adam(model: CancellationMLP, optimizer: torch.optim.Adam, parameter_count: int) -> pd.DataFrame:
+    """Inspect Adam's settings and match its parameter references to the verified Task 17 model."""
+    assert type(optimizer) is torch.optim.Adam and len(optimizer.param_groups) == 1
+    group = optimizer.param_groups[0]
+    assert group["lr"] == 0.001 and group["betas"] == (0.9, 0.999), "Unexpected Adam learning rate or betas."
+    assert group["eps"] == 1e-8 and group["weight_decay"] == 0 and group["amsgrad"] is False
+    managed = group["params"]
+    managed_ids = [id(parameter) for parameter in managed]
+    expected_ids = {id(parameter) for parameter in model.parameters() if parameter.requires_grad}
+    assert len(managed_ids) == len(set(managed_ids)), "Adam contains a duplicate parameter."
+    assert set(managed_ids) == expected_ids, "Adam must manage exactly the trainable model parameters."
+    scalar_count = sum(parameter.numel() for parameter in managed)
+    assert scalar_count == parameter_count, "Adam scalar count differs from the verified Task 17 count."
+    assert not optimizer.state, "Expected empty Adam per-parameter state before training."
+
+    return pd.DataFrame([
+        ("Optimizer", type(optimizer).__name__),
+        ("Initial learning rate", group["lr"]),
+        ("Beta 1", group["betas"][0]),
+        ("Beta 2", group["betas"][1]),
+        ("Epsilon", group["eps"]),
+        ("Weight decay", group["weight_decay"]),
+        ("AMSGrad", group["amsgrad"]),
+        ("Registered parameter tensors", len(managed_ids)),
+        ("Total scalar parameters", scalar_count),
+        ("Per-parameter state entries", len(optimizer.state)),
+    ], columns=["Adam setting", "Observed"])
+
+
+def verify_loss_and_optimizer(model: CancellationMLP, targets: torch.Tensor, parameter_count: int) -> str:
+    """Check the demonstration setup on full-training labels and report it without updating the model."""
+    before = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+    assert all(p.grad is None for p in model.parameters()), "Expected a freshly initialized model."
+    loss = make_cancellation_loss(targets)
+    optimizer = make_adam(model)
+    assert isinstance(loss, nn.BCEWithLogitsLoss) and loss.reduction == "mean"
+    weight = loss.pos_weight
+    assert weight.shape == (1,) and weight.dtype == targets.dtype and weight.device == targets.device
+    # Summing validated binary targets in float64 independently counts the positives.
+    positive = int(targets.sum(dtype=torch.float64).item())
+    total = targets.numel()
+    negative = total - positive
+    reference = negative / positive
+    assert torch.equal(weight, targets.new_tensor([reference])), "Unexpected float32 positive weight."
+    assert math.isclose(weight.item(), reference, rel_tol=1e-6), "Class weight differs from the count ratio."
+
+    adam_settings = verify_adam(model, optimizer, parameter_count)
+    loss_checks, extremes = verify_loss_values(loss)
+    gradients = verify_loss_gradients(loss)
+    after = model.state_dict()
+    assert before.keys() == after.keys(), "Task 18 changed registered parameters or buffers."
+    for name, tensor in after.items():
+        assert torch.equal(before[name], tensor), f"Task 18 changed {name}."
+    assert all(p.grad is None for p in model.parameters()), "A diagnostic populated a model gradient."
+    assert not optimizer.state, "Adam acquired per-parameter training state during the diagnostics."
+
+    return "\n".join([
+        "## Task 18 — Weighted binary cross-entropy and Adam optimizer", "",
+        "### Class weighting and loss configuration", "",
+        "| Original training class | Orders | Proportion | Aggregate loss coefficient |",
+        "| --- | ---: | ---: | ---: |",
+        f"| Negative (0) | {negative:,} | {negative / total:.6%} | {negative:,} |",
+        f"| Positive (1) | {positive:,} | {positive / total:.6%} | {positive * weight.item():,.8f} |", "",
+        f"The full-training reference is negatives / positives = {negative:,} / {positive:,} = "
+        f"{reference:.15f}. The configured `pos_weight` is {weight.item():.15f} "
+        f"(shape `{tuple(weight.shape)}`, {weight.dtype}, {weight.device}). It matches the ratio rounded "
+        "to float32. Multiplying each positive term by this weight approximately equalizes the sums "
+        "of the class coefficients. Actual loss contributions also depend on the logits.", "",
+        "This full-training ratio demonstrates the setup. After the internal split, Task 19 must "
+        "recompute the weight using only fitting-subset targets. Validation and held-out labels stay "
+        "outside that calculation. The assignment separately requires the full-training Stage 2 "
+        "preprocessing described in Task 17.", "",
+        f"`{type(loss).__name__}` takes raw logits and binary targets with matching shape `(N, 1)` "
+        f"and uses `{loss.reduction}` reduction. For logit z, probability p = sigmoid(z), label y and "
+        "weight w, the per-order loss is −[w × y × log(p) + (1 − y) × log(1 − p)]. The mean divides "
+        "the sum by the number of orders. PyTorch combines sigmoid and cross-entropy in a stable logits "
+        "calculation. Passing a probability would cause it to be interpreted as a logit.", "",
+        "### Numerical loss checks", "",
+        "A zero logit corresponds to probability 0.5, giving an unweighted loss of ln(2). The "
+        "comparisons use independent formulas and the measured float32 weight. Relative and absolute "
+        "tolerances of 1e-6 accommodate float32 rounding.", "",
+        loss_checks.to_markdown(index=False, floatfmt=".12g"), "",
+        "Individual losses at large logits include confident correct and incorrect predictions.", "",
+        extremes.to_markdown(index=False, floatfmt=".12g"), "",
+        "### Synthetic logit gradients", "",
+        "For two zero logits, the mean-loss derivatives are +0.5 / 2 for target 0 and −w × 0.5 / 2 "
+        "for target 1. Gradient descent would lower the first logit and raise the second. Autograd "
+        "differentiated only those two synthetic inputs. Both gradients were finite and their "
+        "absolute-magnitude ratio matched the positive weight.", "",
+        gradients.to_markdown(index=False, floatfmt=".12g"), "",
+        "### Adam configuration and initialized state", "",
+        adam_settings.to_markdown(index=False, disable_numparse=True), "",
+        "The initial learning rate sets the step scale and was chosen before training. Beta 1 controls "
+        "the running average of gradients (direction). Beta 2 controls the running average of squared "
+        "gradients (scale). Epsilon stabilizes division when that scale is very small.", "",
+        "Adam registered every trainable tensor exactly once. All model parameters, BatchNorm running "
+        "statistics and batch counters compared equal to their pre-diagnostic snapshots. Model gradients "
+        "remained `None` and Adam's per-parameter state remained empty. The network is still untrained. "
+        "The synthetic checks establish loss behavior only. Predictive performance remains unmeasured.", "",
+        "Task 18 checks passed. Tasks 19–21 remain pending.", "",
     ])
 
 
 def main() -> None:
-    """Prepare the original training matrix, initialize the network and publish the verified report."""
+    """Verify the architecture, loss and optimizer before publishing both report sections."""
     pipeline, names, model_digest = load_stage2_pipeline()
     data = prepare_training_inputs(pipeline, names)
     random.seed(SEED)
@@ -248,6 +407,7 @@ def main() -> None:
     sample = data.features[:5]
     logits = verify_forward(model, sample)
     report = render_report(data, pipeline, model_digest, counts, manual_total, torch_total, sample, logits)
+    report += "\n" + verify_loss_and_optimizer(model, data.targets, torch_total)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
 

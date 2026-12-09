@@ -94,4 +94,69 @@ Manual total **4,289**. PyTorch total **4,289**. Exact equality passed for each 
 
 Evaluation mode kept the BatchNorm running statistics fixed. Inference mode disabled gradient tracking. These checks establish the forward-pass contract before training.
 
-Task 17 checks passed. Tasks 18–21 remain pending.
+Task 17 checks passed.
+
+## Task 18 — Weighted binary cross-entropy and Adam optimizer
+
+### Class weighting and loss configuration
+
+| Original training class | Orders | Proportion | Aggregate loss coefficient |
+| --- | ---: | ---: | ---: |
+| Negative (0) | 8,942 | 93.457358% | 8,942 |
+| Positive (1) | 626 | 6.542642% | 8,941.99976540 |
+
+The full-training reference is negatives / positives = 8,942 / 626 = 14.284345047923322. The configured `pos_weight` is 14.284344673156738 (shape `(1,)`, torch.float32, cpu). It matches the ratio rounded to float32. Multiplying each positive term by this weight approximately equalizes the sums of the class coefficients. Actual loss contributions also depend on the logits.
+
+This full-training ratio demonstrates the setup. After the internal split, Task 19 must recompute the weight using only fitting-subset targets. Validation and held-out labels stay outside that calculation. The assignment separately requires the full-training Stage 2 preprocessing described in Task 17.
+
+`BCEWithLogitsLoss` takes raw logits and binary targets with matching shape `(N, 1)` and uses `mean` reduction. For logit z, probability p = sigmoid(z), label y and weight w, the per-order loss is −[w × y × log(p) + (1 − y) × log(1 − p)]. The mean divides the sum by the number of orders. PyTorch combines sigmoid and cross-entropy in a stable logits calculation. Passing a probability would cause it to be interpreted as a logit.
+
+### Numerical loss checks
+
+A zero logit corresponds to probability 0.5, giving an unweighted loss of ln(2). The comparisons use independent formulas and the measured float32 weight. Relative and absolute tolerances of 1e-6 accommodate float32 rounding.
+
+| Case                             |      Expected |        PyTorch |   Absolute difference | Check   |
+|:---------------------------------|--------------:|---------------:|----------------------:|:--------|
+| Zero logit, negative             | 0.69314718056 | 0.693147182465 |     1.90465432315e-09 | PASS    |
+| Zero logit, positive, unweighted | 0.69314718056 | 0.693147182465 |     1.90465432315e-09 | PASS    |
+| Zero logit, positive, weighted   | 9.90115323635 | 9.90115356445  |     3.28108058056e-07 | PASS    |
+| Zero logits, mixed batch mean    | 5.29715020845 | 5.29715061188  |     4.03424935236e-07 | PASS    |
+
+Individual losses at large logits include confident correct and incorrect predictions.
+
+|   Logit |   Target |       Weighted loss | Finite   |
+|--------:|---------:|--------------------:|:---------|
+|     100 |        1 |    5.6051938573e-43 | True     |
+|     100 |        0 |  100                | True     |
+|    -100 |        0 |    0                | True     |
+|    -100 |        1 | 1428.43444824       | True     |
+
+### Synthetic logit gradients
+
+For two zero logits, the mean-loss derivatives are +0.5 / 2 for target 0 and −w × 0.5 / 2 for target 1. Gradient descent would lower the first logit and raise the second. Autograd differentiated only those two synthetic inputs. Both gradients were finite and their absolute-magnitude ratio matched the positive weight.
+
+| Case                |       Expected |        PyTorch |   Absolute difference | Check   |
+|:--------------------|---------------:|---------------:|----------------------:|:--------|
+| Negative target (+) |  0.25          |  0.25          |                     0 | PASS    |
+| Positive target (−) | -3.57108616829 | -3.57108616829 |                     0 | PASS    |
+
+### Adam configuration and initialized state
+
+| Adam setting                 | Observed   |
+|:-----------------------------|:-----------|
+| Optimizer                    | Adam       |
+| Initial learning rate        | 0.001      |
+| Beta 1                       | 0.9        |
+| Beta 2                       | 0.999      |
+| Epsilon                      | 1e-08      |
+| Weight decay                 | 0          |
+| AMSGrad                      | False      |
+| Registered parameter tensors | 10         |
+| Total scalar parameters      | 4289       |
+| Per-parameter state entries  | 0          |
+
+The initial learning rate sets the step scale and was chosen before training. Beta 1 controls the running average of gradients (direction). Beta 2 controls the running average of squared gradients (scale). Epsilon stabilizes division when that scale is very small.
+
+Adam registered every trainable tensor exactly once. All model parameters, BatchNorm running statistics and batch counters compared equal to their pre-diagnostic snapshots. Model gradients remained `None` and Adam's per-parameter state remained empty. The network is still untrained. The synthetic checks establish loss behavior only. Predictive performance remains unmeasured.
+
+Task 18 checks passed. Tasks 19–21 remain pending.
