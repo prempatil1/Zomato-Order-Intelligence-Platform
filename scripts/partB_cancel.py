@@ -1,8 +1,10 @@
-"""Run cancellation-risk Tasks 9–13 from the repository root with python -m scripts.partB_cancel."""
+"""Run cancellation-risk Tasks 9–14 from the repository root with python -m scripts.partB_cancel."""
 
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import warnings
 
 import numpy as np
@@ -25,11 +27,15 @@ from sklearn.utils.class_weight import compute_class_weight
 from xgboost import XGBClassifier
 
 from src.features import CATEGORICAL, INPUTS, NUMERIC, build_features, make_feature_pipeline
+from src.thresholds import DECISION_RULE, cancellation_flags
 
 
 TRAIN_PATH = Path("data/train.csv")
 TEST_PATH = Path("data/test.csv")
 REPORT_PATH = Path("reports/partB_cancel_risk.md")
+THRESHOLD_PATH = Path("models/cancel_threshold.json")
+FN_COST_INR = 120
+FP_COST_INR = 15
 TRAIN_SHA256 = "6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411"
 DIAGNOSTIC_ONLY = ("refund_issued", "delivery_time_min")
 LEAKAGE_REGISTER = """### Order-time leakage register
@@ -312,8 +318,8 @@ def evaluate_binary(labels: pd.Series, predicted: pd.Series) -> tuple[np.ndarray
 
 
 def run_logistic_comparison(train: pd.DataFrame, test: pd.DataFrame, train_labels: pd.Series,
-                            test_labels: pd.Series, freq_counts: dict) -> list[str]:
-    """Evaluate the two prespecified checkout models and build the Task 11 report section."""
+                            test_labels: pd.Series, freq_counts: dict) -> tuple[list[str], Pipeline, pd.DataFrame]:
+    """Report Task 11 and retain its full-training default fit and indexed held-out predictions."""
     weights = training_weight_table(train_labels)
     estimators = {"Default": LogisticRegression(), "Balanced": LogisticRegression(class_weight="balanced")}
     defaults = LogisticRegression().get_params()
@@ -352,8 +358,8 @@ def run_logistic_comparison(train: pd.DataFrame, test: pd.DataFrame, train_label
     summary = []
     examples = test_labels.iloc[:5].to_frame("Actual cancelled")
     assert len(examples) == 5
-    for name, pipeline in fitted.items():
-        decisions = predict_checkout_classes(pipeline, test, test_labels)
+    predictions = {name: predict_checkout_classes(pipeline, test, test_labels) for name, pipeline in fitted.items()}
+    for name, decisions in predictions.items():
         matrix, evidence = evaluate_binary(test_labels, decisions["Predicted"])
         tn, fp, fn, tp = matrix.ravel()
         summary.append([name, 0.5, tn, fp, fn, tp, *evidence["Library"]])
@@ -398,7 +404,7 @@ def run_logistic_comparison(train: pd.DataFrame, test: pd.DataFrame, train_label
         "The leaky Task 10 diagnostic is ineligible.", "",
         "Task 11 checks passed.", "",
     ])
-    return rows
+    return rows, fitted["Default"], predictions["Default"]
 
 
 DEFAULT_LR = "Default logistic"
@@ -728,6 +734,10 @@ def tree_pruning_report(train: pd.DataFrame, test: pd.DataFrame, train_labels: p
                           f"| {model.n_features_in_} |")
 
     train_change, test_change, gap_change = np.subtract(scores["Pre-pruned"], scores["Unrestricted"])
+    np.testing.assert_allclose([scores["Unrestricted"][:2], scores["Pre-pruned"][:2]],
+                               [[1.0, 0.08185397], [0.21565486, 0.22275452]], rtol=0, atol=0.5e-8,
+                               err_msg="Task 13 differs from the verified AP checkpoint.")
+    print("Both trees match the verified Task 13 training and held-out AP checkpoint.")
     gap_direction = "decreased" if gap_change < 0 else "increased" if gap_change > 0 else "stayed constant"
     shallow, deep = pruned.named_steps["model"], unrestricted.named_steps["model"]
     assert shallow.get_depth() <= 4 and len(names) == shallow.n_features_in_
@@ -764,12 +774,170 @@ def tree_pruning_report(train: pd.DataFrame, test: pd.DataFrame, train_labels: p
         "### Example checkout decisions", "",
         *pruned_path_examples(shallow, names), "",
         f"Task 12's training-CV selection remains **{cv_winner}**. The trees serve only this interpretability exercise.", "",
-        "Task 13 checks passed. Tasks 14–16 remain pending.", "",
+        "Task 13 checks passed.", "",
     ]
 
 
+@dataclass(frozen=True)
+class ThresholdSelection:
+    threshold: float
+    tied_minima: tuple[float, ...]
+    sweep: pd.DataFrame
+
+
+def evaluate_threshold(labels: pd.Series, scores: pd.Series, threshold: float) -> tuple[dict, pd.Series]:
+    """Score one fixed operating point and reconcile integer business cost order by order."""
+    pd.testing.assert_index_equal(labels.index, scores.index)
+    flags = pd.Series(cancellation_flags(scores, threshold).astype(int), index=scores.index)
+    matrix, metrics = evaluate_binary(labels, flags)
+    tn, fp, fn, tp = map(int, matrix.ravel())
+    total = FN_COST_INR * fn + FP_COST_INR * fp
+    per_order = FN_COST_INR * (labels.eq(1) & flags.eq(0)) + FP_COST_INR * (labels.eq(0) & flags.eq(1))
+    assert total == int(per_order.sum()) and int(flags.sum()) == tp + fp
+    normalized = total * 1000.0 / len(labels)
+    assert np.isfinite(normalized) and normalized >= 0
+    assert metrics["Library"].between(0, 1).all()
+    return {"Threshold": threshold, "TN": tn, "FP": fp, "FN": fn, "TP": tp, "Flagged": tp + fp,
+            **metrics.set_index("Metric")["Library"].to_dict(),
+            "Total cost INR": total, "INR per 1,000": normalized}, flags
+
+
+def select_cost_threshold(train_labels: pd.Series, oof_scores: pd.Series) -> ThresholdSelection:
+    """Choose solely from the aligned training OOF scores, comparing exact integer costs."""
+    pd.testing.assert_index_equal(train_labels.index, oof_scores.index)
+    assert train_labels.index.is_unique and len(train_labels) == 9568
+    grid = np.arange(5, 96) / 100.0
+    assert len(np.unique(grid)) == len(grid) == 91 and grid[0] == 0.05 and grid[-1] == 0.95
+    assert np.count_nonzero(grid == 0.5) == 1 and (np.diff(grid) > 0).all()
+    np.testing.assert_allclose(np.diff(grid), 0.01, rtol=0, atol=1e-15)
+    records = [evaluate_threshold(train_labels, oof_scores, float(t))[0] for t in grid]
+    sweep = pd.DataFrame(records).set_index("Threshold")
+    np.testing.assert_array_equal(sweep.index, grid)
+    assert np.isfinite(sweep.to_numpy()).all()
+    assert (sweep[["Flagged", "TP", "FP"]].diff().iloc[1:] <= 0).all().all()
+    assert (sweep[["FN", "TN"]].diff().iloc[1:] >= 0).all().all()
+    costs = sweep["Total cost INR"]
+    minima = tuple(float(t) for t in costs.index[costs == costs.min()])
+    chosen = max(minima)
+    assert costs.at[chosen] == costs.min() and chosen == minima[-1]
+    return ThresholdSelection(chosen, minima, sweep)
+
+
+def save_threshold(payload: dict, scores: pd.Series, flags: pd.Series) -> None:
+    """Validate the serialized training contract and held-out flag equality before atomic publication."""
+    pd.testing.assert_index_equal(scores.index, flags.index)
+    THRESHOLD_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=THRESHOLD_PATH.parent) as directory:
+        staged = Path(directory) / THRESHOLD_PATH.name
+        staged.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        loaded = json.loads(staged.read_text(encoding="utf-8"))
+        assert loaded == payload and type(loaded["threshold"]) is float
+        np.testing.assert_array_equal(cancellation_flags(scores, loaded["threshold"]), flags.to_numpy())
+        staged.replace(THRESHOLD_PATH)
+    assert json.loads(THRESHOLD_PATH.read_text(encoding="utf-8")) == loaded
+
+
+def cost_table(frame: pd.DataFrame) -> str:
+    """Render thresholds, integer counts and display-rounded rates without changing the sweep."""
+    formats = {"Threshold": ".2f", "Precision": ".6f", "Recall": ".6f", "F1": ".6f", "INR per 1,000": ".2f"}
+    return frame.to_markdown(index=False, floatfmt=tuple(formats.get(col, ".0f") for col in frame))
+
+
+def threshold_report(selection: ThresholdSelection, winner: str, digest: str, train_labels: pd.Series,
+                     oof_scores: pd.Series, test_labels: pd.Series, predictions: pd.DataFrame) -> list[str]:
+    """Apply the already frozen training threshold to the exact Task 11 held-out scores."""
+    threshold, sweep = selection.threshold, selection.sweep
+    scores = predictions["P(1)"]
+    selected, selected_flags = evaluate_threshold(test_labels, scores, threshold)
+    baseline, baseline_flags = evaluate_threshold(test_labels, scores, 0.5)
+    # Only exact ties may change the verified Task 11 default decisions from 0 to 1.
+    ties = scores.eq(0.5)
+    old = predictions["Predicted"]
+    expected_changes = ties.astype(int)
+    np.testing.assert_array_equal(baseline_flags - old, expected_changes)
+    original = confusion_matrix(test_labels, old, labels=[0, 1])
+    tied_neg = int((ties & test_labels.eq(0)).sum())
+    tied_pos = int((ties & test_labels.eq(1)).sum())
+    change_at_half = np.array([[-tied_neg, tied_neg], [-tied_pos, tied_pos]])
+    np.testing.assert_array_equal(confusion_matrix(test_labels, baseline_flags, labels=[0, 1]),
+                                  original + change_at_half)
+    test_ap = average_precision_score(test_labels, scores, pos_label=1)
+    pooled_ap = average_precision_score(train_labels, oof_scores, pos_label=1)
+    assert 0 <= test_ap <= 1 and 0 <= pooled_ap <= 1
+
+    oof_comparison = sweep.loc[[threshold, 0.5]].reset_index()
+    oof_comparison.insert(0, "Rule", ["Selected", "Fixed"])
+    test_comparison = pd.DataFrame([{"Rule": "Selected", **selected}, {"Rule": "Fixed", **baseline}])
+    oof_change = sweep.at[threshold, "INR per 1,000"] - sweep.at[0.5, "INR per 1,000"]
+    delta = selected["INR per 1,000"] - baseline["INR per 1,000"]
+    direction = "decrease" if delta < 0 else "increase" if delta > 0 else "change"
+    if baseline["Total cost INR"]:
+        relative = f"{100 * abs(delta) / baseline['INR per 1,000']:.2f}% {direction}"
+    else:
+        relative = f"{direction} from zero baseline cost, so percentage change is undefined"
+
+    payload = {
+        "threshold": threshold, "model": winner, "positive_class": 1, "decision_rule": DECISION_RULE,
+        "selection_source": "training out-of-fold predictions", "cv_folds": 5, "cv_seed": 42,
+        "false_negative_cost_inr": FN_COST_INR, "false_positive_cost_inr": FP_COST_INR,
+        "cost_per_orders": 1000, "training_orders": len(train_labels), "training_sha256": digest,
+        "threshold_grid": {"start": 0.05, "end": 0.95, "step": 0.01},
+        "tie_break": "highest threshold at minimum total integer cost",
+        "oof_cost_inr_per_1000": float(sweep.at[threshold, "INR per 1,000"]),
+    }
+    save_threshold(payload, scores, selected_flags)
+    tie_list = ", ".join(f"{t:.2f}" for t in selection.tied_minima)
+    rows = [
+        "## Task 14 — Threshold tuning by business cost", "",
+        f"For **{winner}**, each of the {len(oof_scores):,} training orders has one class-1 score from "
+        "the Task 12 fit that excluded its validation fold. The sweep reuses these five folds (seed 42). "
+        f"Pooled OOF AP is {pooled_ap:.8f}, computed across all training scores. Task 12 ranked models "
+        "by the arithmetic mean of the five fold AP values.", "",
+        "An order is flagged when its unrounded class-1 probability equals or exceeds the threshold. "
+        f"A missed cancellation costs INR {FN_COST_INR} and an unnecessary confirmation costs INR {FP_COST_INR}. "
+        "Cost per 1,000 orders equals (120 × FN + 15 × FP) × 1,000 / partition size. "
+        "Costs calculated from confusion-matrix cells reconcile with the sum of individual order costs.", "",
+        "### Training out-of-fold sweep", "", cost_table(sweep.reset_index()), "",
+        f"The minimum total OOF cost was INR {int(sweep.at[threshold, 'Total cost INR']):,}. "
+        f"Thresholds attaining it: {tie_list}. The selected threshold is **{threshold:.2f}**. "
+        "The implementation breaks exact integer-cost ties by taking the highest threshold, "
+        "which gives the smallest or equal flagged workload among the tied rules.", "",
+        cost_table(oof_comparison), "",
+        f"OOF cost changed by INR {oof_change:+,.2f} per 1,000 orders from the fixed 0.50 comparison. "
+        "The threshold was frozen before the held-out comparison. Held-out data played no role in selection.", "",
+        "### Held-out comparison", "",
+        f"Both rules use the same {len(scores):,} indexed Task 11 probabilities from the selected model "
+        f"fitted on all {len(train_labels):,} training orders.", "", cost_table(test_comparison), "",
+    ]
+    for rule, record in (("Selected", selected), ("Fixed", baseline)):
+        rows.extend([f"**{rule} rule at {record['Threshold']:.2f}**", "",
+                     "| Actual class | Predicted 0 | Predicted 1 |", "| --- | ---: | ---: |",
+                     f"| 0 (non-cancelled) | {record['TN']} | {record['FP']} |",
+                     f"| 1 (cancelled) | {record['FN']} | {record['TP']} |", ""])
+    rows.extend([
+        f"Task 11 assigns an exact 0.50 tie to class 0. Task 14 flags it. There were {int(ties.sum())} "
+        f"such held-out orders, accounting for {tied_neg} additional false alerts and {tied_pos} "
+        "additional detected cancellations relative to Task 11’s verified confusion matrix.", "",
+        f"Using the selected rule changed the number of flagged orders by {selected['Flagged'] - baseline['Flagged']:+d}, "
+        f"detected cancellations by {selected['TP'] - baseline['TP']:+d}, misses by {selected['FN'] - baseline['FN']:+d} "
+        f"and false alerts by {selected['FP'] - baseline['FP']:+d}. Precision changed by "
+        f"{100 * (selected['Precision'] - baseline['Precision']):+.2f} percentage points and recall by "
+        f"{100 * (selected['Recall'] - baseline['Recall']):+.2f} percentage points. The absolute cost difference "
+        f"was INR {abs(delta):,.2f} per 1,000 orders ({relative}).", "",
+        f"Held-out AP was {test_ap:.8f}. Both rules rank orders using the same scores, so changing "
+        "the decision threshold leaves AP unchanged.", "",
+        "The assignment prices only false negatives and false positives on synthetic orders. Live dispatch, "
+        "staffing and contact costs may differ. Reusing CV evidence for model and threshold selection "
+        "can make the minimum observed OOF cost optimistic.", "",
+        f"The numeric threshold, inclusive rule, costs and training provenance were saved in "
+        f"`{THRESHOLD_PATH.as_posix()}`. Reload verification passed and reproduced every held-out flag.", "",
+        "Task 14 checks passed. Tasks 15–16 remain pending.", "",
+    ])
+    return rows
+
+
 def main() -> None:
-    """Regenerate the cancellation report through the tree interpretability exercise."""
+    """Reproduce cancellation Tasks 9–14 and save the verified cost-selected threshold."""
     with TRAIN_PATH.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     assert digest == TRAIN_SHA256, f"Training SHA-256 mismatch. Expected {TRAIN_SHA256}, found {digest}."
@@ -838,8 +1006,9 @@ def main() -> None:
     test_orders = read_audit_orders(TEST_PATH, test)
     freq_counts = train_orders["restaurant_id"].value_counts().to_dict()
     rows.extend(run_leakage_audit(train_orders, test_orders, train, test, freq_counts))
-    rows.extend(run_logistic_comparison(checkout_inputs(train_orders), checkout_inputs(test_orders),
-                                        train, test, freq_counts))
+    logistic_rows, default_fit, default_predictions = run_logistic_comparison(
+        checkout_inputs(train_orders), checkout_inputs(test_orders), train, test, freq_counts)
+    rows.extend(logistic_rows)
     cv_result = compare_training_candidates(checkout_inputs(train_orders), train, freq_counts)
     rows.extend(cancellation_cv_report(cv_result))
     # Compare regenerated means with the verified Task 12 checkpoint at its published precision.
@@ -850,6 +1019,13 @@ def main() -> None:
     print("Regenerated Task 12 winner, runner-up and five mean AP values match the verified checkpoint.")
     rows.extend(tree_pruning_report(checkout_inputs(train_orders), checkout_inputs(test_orders),
                                     train, test, freq_counts, cv_result.winner))
+    # Task 11 already fitted and scored this exact winning recipe on the original split.
+    recipe = make_cancel_candidate(cv_result.winner, freq_counts, train)
+    assert type(default_fit.named_steps["model"]) is type(recipe.named_steps["model"])
+    assert default_fit.named_steps["model"].get_params() == recipe.named_steps["model"].get_params()
+    oof_scores = cv_result.oof_probabilities[cv_result.winner]
+    selection = select_cost_threshold(train, oof_scores)
+    rows.extend(threshold_report(selection, cv_result.winner, digest, train, oof_scores, test, default_predictions))
     report = "\n".join(rows)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
