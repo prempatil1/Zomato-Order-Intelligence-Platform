@@ -48,6 +48,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m scripts.partA_clean_and_audit
 ```
 
+The requirements file adds the official PyTorch CPU wheel index alongside PyPI so pip can resolve `torch==2.15.0+cpu`. The CPU build was verified in the existing Windows environment. Fresh-clone and Linux/Docker installation checks remain pending.
+
 The generator needs NumPy and pandas and writes its outputs into `data/`. Do not modify the original generator: it is deterministic and forms the reproducible source of all project data.
 
 ### Verified generation results
