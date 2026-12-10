@@ -1,4 +1,4 @@
-"""Reproduce Part C Tasks 1–4 with python -m scripts.partC_customer_intelligence."""
+"""Reproduce Part C Tasks 1–5 with python -m scripts.partC_customer_intelligence."""
 
 import hashlib
 import re
@@ -9,6 +9,10 @@ import numpy as np
 import pandas as pd
 
 from src.analysis import calculate_log_skewness
+from src.recommendation import (
+    RESTAURANTS, USERS, evaluate_ratings, fit_recommender, recommend_five, split_ratings,
+    verify_recommendation_examples,
+)
 from src.anomaly_detection import (
     align_truth, basket_rules, contamination_predictions, prepare_orders, score_flags, verify_evaluation_example,
 )
@@ -285,7 +289,7 @@ def render_sensitivity(forests: dict[float, pd.Series], truth: pd.Series, compar
     block, status = recommendation_block(fingerprint.hexdigest())
     section = (evidence + "\n\n### Deployment recommendation and limitations\n\n"
                + f"Current evidence SHA-256: `{fingerprint.hexdigest()}`.\n\n" + block
-               + "\n\nTask 5 remains pending.\n")
+               + "\n")
     summary = ", ".join(f"{level:g}: {int(row['Flagged'])} flagged, F1 {row['F1']:.4f}"
                         for level, row in table.iterrows())
     return section, f"Sensitivity ({summary}). {status}"
@@ -365,8 +369,132 @@ def run_anomaly_comparison() -> tuple[str, str]:
     return section + "\n" + sensitivity, summary + " " + sweep_summary
 
 
+def run_item_recommendation() -> tuple[str, str]:
+    """Evaluate on held-out ratings, then refit to rank restaurants unknown to each panel user."""
+    verify_recommendation_examples()
+    ratings = pd.read_csv("data/interactions.csv", skip_blank_lines=False)
+    train, test = split_ratings(ratings)
+    model = fit_recommender(train)
+    errors, predictions = evaluate_ratings(model, test)
+    baseline, item_rmse = errors.loc["Global mean", "RMSE"], errors.loc["Item-based", "RMSE"]
+    reduction = baseline - item_rmse
+    possible = len(model.users) * len(model.restaurants)
+    density = len(ratings) / possible
+    sparsity = 1 - density
+    split = pd.DataFrame([
+        (name, len(frame), frame["user_id"].nunique(), frame["restaurant_id"].nunique())
+        for name, frame in (("Full panel", ratings), ("Training", train), ("Test", test))
+    ], columns=["Partition", "Ratings", "Users represented", "Restaurants represented"])
+    cold_users = test.loc[~test["user_id"].isin(train["user_id"]), "user_id"]
+    cold_items = test.loc[~test["restaurant_id"].isin(train["restaurant_id"]), "restaurant_id"]
+    methods = predictions["Method"].value_counts().reindex(["Positive neighbours", "User mean", "Global mean"],
+                                                           fill_value=0)
+    assert methods.sum() == len(test) and methods["Global mean"] == len(cold_users)
+    rmse_matches = 0.85 <= item_rmse <= 1.05 and reduction > 0
+    sections = [
+        "## Task 5 — Item-based collaborative filtering",
+        f"The independent rating panel has {USERS:,} declared users and {RESTAURANTS} restaurants. "
+        f"Of {possible:,} possible pairs, {len(ratings):,} had unique observed ratings "
+        f"(range {ratings.rating.min()}–{ratings.rating.max()}) and {possible - len(ratings):,} were unrated. "
+        f"Density was {density:.6%}. Sparsity, one minus density, was **{sparsity:.6%}**. "
+        "The denominator includes users with no ratings. Ratings were never joined to the customer panel.",
+        "### Rating-level holdout",
+        "The split shuffled rating rows in their original CSV order with test_size=0.20 and seed 42. "
+        "The two disjoint sets of user-restaurant pairs reconstructed every input rating exactly.",
+        split.to_markdown(index=False),
+        f"The test set contained {cold_users.nunique()} users absent from training ({len(cold_users)} ratings) "
+        f"and {cold_items.nunique()} restaurants absent from training ({len(cold_items)} ratings). "
+        f"The global training mean was {model.global_mean:.8f}.",
+        "### How the scores were calculated",
+        "Each observed training rating was centred by subtracting that user's mean across observed training "
+        "ratings. Unrated entries became zero after centering. A separate observation mask keeps a rating "
+        "equal to the user's mean eligible. Cosine similarity divides the dot product of two centred "
+        "restaurant columns by the product of their lengths. A zero-length column has zero similarity.",
+        "For each target, exclude the target itself and retain up to ten previously rated restaurants "
+        "with strictly positive similarity. Sort by full-precision similarity descending, then smaller "
+        "restaurant ID. Add the weighted sum of their centred ratings divided by the sum of absolute "
+        "weights to the user's fitting mean. With no eligible neighbours use that mean. With no fitting "
+        "ratings use the global fitting mean. Evaluation uses full-precision, unclipped predictions.",
+        "The independent examples passed for observed-only centering, the hand-calculated cosine and "
+        "weighted score, neighbour eligibility, both fallbacks, zero norms, the ten-neighbour limit, "
+        "both tie-break rules and exclusion of rated items. Numerical checks used absolute tolerance "
+        "1e-12 and zero relative tolerance. Matrix checks covered symmetry, diagonal values and cosine bounds.",
+        "### Held-out rating error",
+        errors.to_markdown(floatfmt=".8f"),
+        f"RMSE is in rating points. The baseline minus item-based difference was {reduction:.8f} points "
+        f"({100 * reduction / baseline:.4f}% relative to baseline). Manual RMSE agreed with scikit-learn. "
+        f"Positive neighbours supplied {methods['Positive neighbours']:,} predictions, the user mean "
+        f"supplied {methods['User mean']:,}, and the global mean supplied {methods['Global mean']:,}.",
+    ]
+    if reduction > 0:
+        sections.append(f"The item-based predictor had lower error. Even with {sparsity:.2%} of pairs "
+                        f"unrated, {methods['Positive neighbours'] / len(test):.2%} of held-out pairs had "
+                        "a usable neighbour. Those overlaps allow predictions to reflect a user's relative "
+                        "likes and dislikes, which a single global rating cannot express.")
+    else:
+        sections.append(f"The global baseline {'tied' if reduction == 0 else 'had lower error than'} the "
+                        f"item-based fit. At {sparsity:.2%} sparsity, short histories restrict the evidence "
+                        "for estimating similar tastes. The fallback counts above quantify missing coverage.")
+    sections.extend([
+        f"The assignment gives a global RMSE near 1.175 (observed difference {baseline - 1.175:+.6f}) "
+        f"and item RMSE near 1.0. The expected item range 0.85–1.05 and improvement over baseline "
+        f"{'were met' if rmse_matches else 'require review against the split and fallback counts above'}.",
+        "### Recommendations after the full-panel refit",
+        "After RMSE evaluation, a separate fit recomputed means and similarities from every rating. "
+        "Every previously rated restaurant, including those rated in the test split, was excluded. "
+        "All remaining scores were ranked after rounding to six decimals, with smaller IDs first on a tie.",
+    ])
+    full_model = fit_recommender(ratings)
+    references = {1: [71, 58, 56, 46, 6], 2: [42, 68, 10, 8, 59], 3: [1, 11, 12, 13, 14]}
+    lists = {}
+    matches = True
+    for user, reference in references.items():
+        recommendations = recommend_five(full_model, user)
+        ids = recommendations["restaurant_id"].tolist()
+        history = ratings.loc[ratings["user_id"] == user, "restaurant_id"]
+        assert len(ids) == 5 and set(ids).isdisjoint(history)
+        lists[user] = ids
+        matches &= ids == reference
+        sections.extend([f"#### User {user}", recommendations.to_markdown(index=False, floatfmt=".6f"),
+                         "Ordered IDs match the assignment." if ids == reference else
+                         f"Reference differs: expected {reference}, observed {ids}. Check tied six-decimal "
+                         "scores, eligible histories and neighbour counts in this table."])
+        if user == 3:
+            observed = ratings.loc[ratings["user_id"] == user, ["restaurant_id", "rating"]]
+            count = len(observed)
+            rating_sum = int(observed["rating"].sum())
+            assert count == 3, f"User 3 history changed: found {count} ratings."
+            assert rating_sum == 8, f"User 3 rating sum differs from verified history: {rating_sum}."
+            arithmetic_mean = rating_sum / count
+            np.testing.assert_allclose(full_model.user_means[user - 1], arithmetic_mean, rtol=0, atol=1e-12)
+            scores_match = recommendations["Score"].eq(4).all()
+            matches &= scores_match
+            assert recommendations["Neighbours"].eq(1).all(), "Review changed User 3 neighbour counts."
+            mean_status = ("matches" if np.isclose(arithmetic_mean, 4.0, rtol=0, atol=1e-12)
+                           else "differs from")
+            mean_note = f"User 3's observed mean ({arithmetic_mean:.6f}) {mean_status} the stated reference mean (4.0)."
+            sections.extend(["User 3's complete observed rating history:", observed.to_markdown(index=False),
+                             f"The {count} ratings sum to {rating_sum}. Their arithmetic mean "
+                             f"({rating_sum}/{count}) agrees with the fitted user mean within 1e-12. {mean_note} "
+                             f"All five predicted scores match the reference value 4.000000: {bool(scores_match)}. "
+                             "Each prediction uses one positive neighbour. Its similarity cancels from the "
+                             "weighted average, so adding the user's mean back to that neighbour's centred "
+                             "rating gives the neighbour's original rating."])
+    sections.append("Sparse histories limit neighbour coverage, and a cold-start user receives the same "
+                    "global score for every restaurant. These synthetic preferences and rating errors "
+                    "cannot establish whether customers would choose or enjoy a recommended restaurant.")
+    reference_status = "match" if matches else "discrepancy"
+    summary = (f"Sparsity {sparsity:.6%}; train/test ratings {len(train):,}/{len(test):,}; "
+               f"global/item RMSE {baseline:.8f}/{item_rmse:.8f}. RMSE acceptance: "
+               f"{'pass' if rmse_matches else 'review'}. Top-five outputs: {reference_status}. {mean_note} "
+               + " ".join(f"User {user}: {ids}." for user, ids in lists.items()))
+    if not (rmse_matches and matches):
+        summary += " Review the assignment-reference discrepancy before acceptance."
+    return "\n\n".join(sections) + "\n", summary
+
+
 def main() -> None:
-    """Publish Tasks 1–4 together after all numerical and integrity checks."""
+    """Publish Tasks 1–5 together after all numerical and integrity checks."""
     before = protected_hashes()
     customers = pd.read_csv(CUSTOMERS, skip_blank_lines=False)
     example = verify_dunn_example()
@@ -380,14 +508,17 @@ def main() -> None:
     )
     anomaly_section, anomaly_summary = run_anomaly_comparison()
     report += "\n" + anomaly_section
+    item_section, item_summary = run_item_recommendation()
+    report += "\n" + item_section
     assert protected_hashes() == before, "A source dataset or completed Part A/B artefact changed during the run."
     with TemporaryDirectory(dir=REPORT.parent) as directory:
         staged = Path(directory) / REPORT.name
         staged.write_text(report, encoding="utf-8")
         staged.replace(REPORT)
-    print(f"Tasks 1–4 numerical checks passed. {len(customers):,} customers. Selected K={result.selected_k}. "
+    print(f"Part C Tasks 1–5 numerical assertions passed. {len(customers):,} customers. Selected K={result.selected_k}. "
           f"Customers by cluster: {profiles['Customers'].to_dict()}. "
-          f"Components for 95% variance: {projection.components_95}. {anomaly_summary} Wrote {REPORT.as_posix()}.")
+          f"Components for 95% variance: {projection.components_95}. {anomaly_summary} {item_summary} "
+          f"Wrote {REPORT.as_posix()}.")
 
 
 if __name__ == "__main__":

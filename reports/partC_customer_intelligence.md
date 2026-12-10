@@ -19,7 +19,7 @@ StandardScaler produced a 1,800 × 4 matrix by subtracting each fitted mean and 
 
 ### K-Means and distance checks
 
-Each K used the same matrix, k-means++ initialization, 10 starts, seed 42, Lloyd's algorithm, 300 maximum iterations and tolerance 0.0001. WCSS is the sum over customers of squared Euclidean distances to their assigned centroids. The independent sum agreed with fitted inertia (maximum absolute difference 9.095e-13, rtol=1e-10, atol=1e-9). Each fit assigned every customer once, with K nonempty groups and finite centroids.
+Each K used the same matrix, k-means++ initialization, 10 starts, seed 42, Lloyd's algorithm, 300 maximum iterations and tolerance 0.0001. WCSS is the sum over customers of squared Euclidean distances to their assigned centroids. The independent sum agreed with fitted inertia (maximum absolute difference 1.137e-13, rtol=1e-10, atol=1e-9). Each fit assigned every customer once, with K nonempty groups and finite centroids.
 
 The Dunn numerator is the smallest distance between customers in different clusters. The denominator is the largest distance between two distinct customers in the same cluster. Both use ordinary Euclidean distance on the standardised features. A singleton has diameter zero. A zero numerator is valid, while a zero maximum diameter leaves the ratio undefined.
 
@@ -103,7 +103,7 @@ The fitted PCA projects the three standardised K-Means centroids onto the same a
 
 ### Runtime checks
 
-The selected K, WCSS, Dunn index and both adjacent WCSS reductions matched the verified Task 1 checkpoint (absolute tolerance 1e-7 for the metrics). The 3 nonempty groups accounted for 1,800 customers and 100.00000000% of the panel. All group means were finite, and their customer-count-weighted averages reproduced the panel means. The largest absolute difference between a fitted centroid in original units and its assigned group mean was 1.665e-16 (absolute tolerance 1e-8 for both mean checks).
+The selected K, WCSS, Dunn index and both adjacent WCSS reductions matched the verified Task 1 checkpoint (absolute tolerance 1e-7 for the metrics). The 3 nonempty groups accounted for 1,800 customers and 100.00000000% of the panel. All group means were finite, and their customer-count-weighted averages reproduced the panel means. The largest absolute difference between a fitted centroid in original units and its assigned group mean was 1.110e-16 (absolute tolerance 1e-8 for both mean checks).
 
 The input and score matrices each had 1,800 rows and four columns with matching customer IDs. Scores, fitted PCA quantities and all three pairs of centroid coordinates were finite. The component vectors were orthonormal and the four nonnegative variance ratios summed to one (absolute tolerance 1e-10). The variance ordering and 95% crossing checks passed. The largest absolute difference between a projected centroid coordinate and the corresponding mean customer score was 6.661e-16 (absolute tolerance 1e-8). Source data and protected Part A/B artefacts retained their pre-run SHA-256 hashes.
 
@@ -185,4 +185,91 @@ I recommend the Z-score rule as the initial detector for this synthetic basket-a
 
 Reviewed recommendation retained.
 
-Task 5 remains pending.
+## Task 5 — Item-based collaborative filtering
+
+The independent rating panel has 3,000 declared users and 80 restaurants. Of 240,000 possible pairs, 19,694 had unique observed ratings (range 1–5) and 220,306 were unrated. Density was 8.205833%. Sparsity, one minus density, was **91.794167%**. The denominator includes users with no ratings. Ratings were never joined to the customer panel.
+
+### Rating-level holdout
+
+The split shuffled rating rows in their original CSV order with test_size=0.20 and seed 42. The two disjoint sets of user-restaurant pairs reconstructed every input rating exactly.
+
+| Partition   |   Ratings |   Users represented |   Restaurants represented |
+|:------------|----------:|--------------------:|--------------------------:|
+| Full panel  |     19694 |                2996 |                        80 |
+| Training    |     15755 |                2991 |                        80 |
+| Test        |      3939 |                2170 |                        80 |
+
+The test set contained 5 users absent from training (10 ratings) and 0 restaurants absent from training (0 ratings). The global training mean was 2.93843224.
+
+### How the scores were calculated
+
+Each observed training rating was centred by subtracting that user's mean across observed training ratings. Unrated entries became zero after centering. A separate observation mask keeps a rating equal to the user's mean eligible. Cosine similarity divides the dot product of two centred restaurant columns by the product of their lengths. A zero-length column has zero similarity.
+
+For each target, exclude the target itself and retain up to ten previously rated restaurants with strictly positive similarity. Sort by full-precision similarity descending, then smaller restaurant ID. Add the weighted sum of their centred ratings divided by the sum of absolute weights to the user's fitting mean. With no eligible neighbours use that mean. With no fitting ratings use the global fitting mean. Evaluation uses full-precision, unclipped predictions.
+
+The independent examples passed for observed-only centering, the hand-calculated cosine and weighted score, neighbour eligibility, both fallbacks, zero norms, the ten-neighbour limit, both tie-break rules and exclusion of rated items. Numerical checks used absolute tolerance 1e-12 and zero relative tolerance. Matrix checks covered symmetry, diagonal values and cosine bounds.
+
+### Held-out rating error
+
+| Predictor   |       RMSE |    Minimum |    Maximum |   Outside 1–5 |
+|:------------|-----------:|-----------:|-----------:|--------------:|
+| Global mean | 1.17510476 | 2.93843224 | 2.93843224 |    0.00000000 |
+| Item-based  | 1.00545019 | 1.00000000 | 5.00000000 |    3.00000000 |
+
+RMSE is in rating points. The baseline minus item-based difference was 0.16965457 points (14.4374% relative to baseline). Manual RMSE agreed with scikit-learn. Positive neighbours supplied 3,356 predictions, the user mean supplied 573, and the global mean supplied 10.
+
+The item-based predictor had lower error. Even with 91.79% of pairs unrated, 85.20% of held-out pairs had a usable neighbour. Those overlaps allow predictions to reflect a user's relative likes and dislikes, which a single global rating cannot express.
+
+The assignment gives a global RMSE near 1.175 (observed difference +0.000105) and item RMSE near 1.0. The expected item range 0.85–1.05 and improvement over baseline were met.
+
+### Recommendations after the full-panel refit
+
+After RMSE evaluation, a separate fit recomputed means and similarities from every rating. Every previously rated restaurant, including those rated in the test split, was excluded. All remaining scores were ranked after rounding to six decimals, with smaller IDs first on a tie.
+
+#### User 1
+
+|   user_id |   Rated |   Eligible |   User_mean |   Rank |   restaurant_id |    Score |   Neighbours | Method              |
+|----------:|--------:|-----------:|------------:|-------:|----------------:|---------:|-------------:|:--------------------|
+|         1 |       7 |         73 |    2.142857 |      1 |              71 | 2.469076 |            5 | Positive neighbours |
+|         1 |       7 |         73 |    2.142857 |      2 |              58 | 2.343936 |            5 | Positive neighbours |
+|         1 |       7 |         73 |    2.142857 |      3 |              56 | 2.288605 |            5 | Positive neighbours |
+|         1 |       7 |         73 |    2.142857 |      4 |              46 | 2.282392 |            5 | Positive neighbours |
+|         1 |       7 |         73 |    2.142857 |      5 |               6 | 2.278685 |            5 | Positive neighbours |
+
+Ordered IDs match the assignment.
+
+#### User 2
+
+|   user_id |   Rated |   Eligible |   User_mean |   Rank |   restaurant_id |    Score |   Neighbours | Method              |
+|----------:|--------:|-----------:|------------:|-------:|----------------:|---------:|-------------:|:--------------------|
+|         2 |       6 |         74 |    3.000000 |      1 |              42 | 4.781524 |            2 | Positive neighbours |
+|         2 |       6 |         74 |    3.000000 |      2 |              68 | 4.723649 |            2 | Positive neighbours |
+|         2 |       6 |         74 |    3.000000 |      3 |              10 | 4.698831 |            2 | Positive neighbours |
+|         2 |       6 |         74 |    3.000000 |      4 |               8 | 4.680101 |            2 | Positive neighbours |
+|         2 |       6 |         74 |    3.000000 |      5 |              59 | 4.644614 |            2 | Positive neighbours |
+
+Ordered IDs match the assignment.
+
+#### User 3
+
+|   user_id |   Rated |   Eligible |   User_mean |   Rank |   restaurant_id |    Score |   Neighbours | Method              |
+|----------:|--------:|-----------:|------------:|-------:|----------------:|---------:|-------------:|:--------------------|
+|         3 |       3 |         77 |    2.666667 |      1 |               1 | 4.000000 |            1 | Positive neighbours |
+|         3 |       3 |         77 |    2.666667 |      2 |              11 | 4.000000 |            1 | Positive neighbours |
+|         3 |       3 |         77 |    2.666667 |      3 |              12 | 4.000000 |            1 | Positive neighbours |
+|         3 |       3 |         77 |    2.666667 |      4 |              13 | 4.000000 |            1 | Positive neighbours |
+|         3 |       3 |         77 |    2.666667 |      5 |              14 | 4.000000 |            1 | Positive neighbours |
+
+Ordered IDs match the assignment.
+
+User 3's complete observed rating history:
+
+|   restaurant_id |   rating |
+|----------------:|---------:|
+|               2 |        2 |
+|              28 |        4 |
+|              39 |        2 |
+
+The 3 ratings sum to 8. Their arithmetic mean (8/3) agrees with the fitted user mean within 1e-12. User 3's observed mean (2.666667) differs from the stated reference mean (4.0). All five predicted scores match the reference value 4.000000: True. Each prediction uses one positive neighbour. Its similarity cancels from the weighted average, so adding the user's mean back to that neighbour's centred rating gives the neighbour's original rating.
+
+Sparse histories limit neighbour coverage, and a cold-start user receives the same global score for every restaurant. These synthetic preferences and rating errors cannot establish whether customers would choose or enjoy a recommended restaurant.

@@ -153,6 +153,16 @@ The first command trains the CPU network, selects its best epoch on internal val
 
 Tasks 17–21 have passed local runtime and source review. On the same held-out orders, Default Logistic Regression had higher average precision, precision and recall, and lower simulated business cost than the PyTorch MLP. The reviewed AI-assisted recommendation selects Default Logistic Regression at 0.13 for serving. The MLP is the experimental challenger. The existing Stage 2 loader checks the exact trusted pipeline bytes, and the training-file check uses the original file bytes. A locally reproduced neural checkpoint is checked against the fingerprint and validation measurements recorded by its own Task 20 run. See the [neural challenger report](reports/partB_neural_challenger.md).
 
+## Part C — Customer intelligence
+
+After generating the data and running Part A, run the following from the repository root in the activated environment:
+
+```powershell
+python -m scripts.partC_customer_intelligence
+```
+
+The runner reproduces segmentation, PCA and abnormal-basket evaluation, then evaluates held-out ratings and refits on all ratings. The verified item-based RMSE was 1.00545019 against a global baseline of 1.17510476. All three ordered top-five lists matched the assignment. User 3's three ratings average 8/3. The assignment describes 4.0 as the user's mean, but 4.0 is the predicted rating for each recommendation, supplied by its single positive neighbour. See the [customer intelligence report](reports/partC_customer_intelligence.md).
+
 ## Status
 
-**Part A and Part B (all three stages) are complete and locally verified.** Parts C–E remain under development.
+**Parts A, B and C are complete and locally verified.** Parts D and E remain under development.
