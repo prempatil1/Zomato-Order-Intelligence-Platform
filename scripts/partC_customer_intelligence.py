@@ -1,13 +1,16 @@
-"""Reproduce Part C Tasks 1–3 with python -m scripts.partC_customer_intelligence."""
+"""Reproduce Part C Tasks 1–4 with python -m scripts.partC_customer_intelligence."""
 
 import hashlib
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 import pandas as pd
 
+from src.analysis import calculate_log_skewness
 from src.anomaly_detection import (
-    align_truth, basket_rules, isolation_flags, prepare_orders, score_flags, verify_evaluation_example,
+    align_truth, basket_rules, contamination_predictions, prepare_orders, score_flags, verify_evaluation_example,
 )
 from src.segmentation import (
     ELBOW_MARGIN, SegmentationResult, SegmentProjection, fit_customer_segments, interpret_profiles,
@@ -185,11 +188,115 @@ def render_task2(result: SegmentationResult, profiles: pd.DataFrame, interpretat
     ])
 
 
+def training_skewness(train_ids: pd.Index) -> tuple[float, float]:
+    """Reproduce Part A EDA and check against the two displayed, rounded reference values."""
+    train = pd.read_csv("data/train_imputed.csv", usecols=["order_id", "delivery_time_min", "order_value_inr"],
+                        dtype={"order_id": "Int64"}).set_index("order_id")
+    pd.testing.assert_index_equal(train.index, train_ids)
+    row = calculate_log_skewness(train).set_index("feature").loc["order_value_inr"]
+    raw, logged = row["original_skewness"], row["natural_log_skewness"]
+    message = "Part A skewness changed. Existing report retained. Recommendation requires re-review."
+    np.testing.assert_allclose(raw, 10.5778, rtol=0, atol=0.00005, err_msg=message)
+    np.testing.assert_allclose(logged, 0.667194, rtol=0, atol=0.0000005, err_msg=message)
+    return float(raw), float(logged)
+
+
+def recommendation_block(digest: str) -> tuple[str, str]:
+    """Carry forward the review text, disclosure and the fingerprint on which they were based."""
+    previous = REPORT.read_text(encoding="utf-8") if REPORT.exists() else ""
+    start, end = "<!-- task4-review ", "<!-- end-task4-review -->"
+    pending = "Pending manual review of the sensitivity table and training skewness."
+    state, basis, text = "pending", digest, pending
+    if start in previous or end in previous:
+        pattern = re.escape(start) + r"(pending|reviewed) ([a-f0-9]{64}) -->\n(.*?)\n" + re.escape(end)
+        match = re.search(pattern, previous, re.DOTALL)
+        if not match or previous.count(start) != 1 or previous.count(end) != 1:
+            raise ValueError("Ambiguous Task 4 review markers. Existing report preserved.")
+        state, basis, text = match.groups()
+    if state == "pending":
+        status = "Final recommendation pending review."
+        if text == pending:
+            basis = digest
+    else:
+        paragraph, separator, disclosure = text.strip().partition("\n\n")
+        if not paragraph.strip() or len(paragraph.split()) > 120 or not separator or not disclosure.strip():
+            raise ValueError("Expected a reviewed paragraph of at most 120 words and a separate AI-use disclosure.")
+        status = ("Reviewed recommendation retained." if basis == digest else
+                  "Evidence changed. The retained recommendation requires re-review.")
+    return f"{start}{state} {basis} -->\n{text}\n{end}\n\n{status}", status
+
+
+def render_sensitivity(forests: dict[float, pd.Series], truth: pd.Series, comparison: pd.DataFrame,
+                       stats: dict[str, float]) -> tuple[str, str]:
+    """Compare measured alerts, missed injections and false alarms on the same benchmark."""
+    table = pd.DataFrame.from_dict({level: score_flags(flags, truth) for level, flags in forests.items()},
+                                   orient="index").rename_axis("Contamination")
+    pd.testing.assert_series_equal(table.loc[0.01], comparison.loc["Isolation Forest"], check_names=False)
+    table.insert(1, "Flagged proportion", table["Flagged"] / len(truth))
+    # These are regression checks only. All report rows come from the current predictions.
+    count_cols = ["Flagged", "TP", "FP", "FN", "TN"]
+    message = "Task 3 checkpoint changed. Existing report retained. Recommendation requires re-review."
+    np.testing.assert_array_equal(comparison.loc[["Z-score", "IQR", "Isolation Forest"], count_cols],
+                                  [[120, 120, 0, 0, 11840], [156, 120, 36, 0, 11804],
+                                   [120, 117, 3, 3, 11837]], err_msg=message)
+    rates = comparison.loc[["Z-score", "IQR", "Isolation Forest"], ["Precision", "Recall", "F1"]]
+    np.testing.assert_allclose(rates, [[1, 1, 1], [120 / 156, 1, 240 / 276], [0.975] * 3],
+                               rtol=0, atol=1e-12, err_msg=message)
+    # prepare_orders preserves train-then-test order and checks both partition sizes.
+    train_ids = truth.index[:9568]
+    raw, logged = training_skewness(train_ids)
+    changes = []
+    for lower, higher in zip(table.index[:-1], table.index[1:]):
+        lost = int((forests[lower] & ~forests[higher]).sum())
+        difference = table.loc[higher] - table.loc[lower]
+        changes.append(f"From {lower:g} to {higher:g}, true detections changed by {int(difference['TP']):+d} "
+                       f"and false alarms by {int(difference['FP']):+d}. Recall moved from "
+                       f"{table.at[lower, 'Recall']:.4f} to {table.at[higher, 'Recall']:.4f} and precision "
+                       f"from {table.at[lower, 'Precision']:.4f} to {table.at[higher, 'Precision']:.4f}. "
+                       f"The higher setting dropped {lost} previously flagged orders "
+                       f"({'nested' if lost == 0 else 'not nested'} for this pair).")
+    best = table["F1"].max()
+    winners = ", ".join(f"{level:g}" for level in table.index[table["F1"] == best])
+    evidence = "\n\n".join([
+        "## Task 4 — Sensitivity and limits",
+        f"All three prespecified settings used the same {len(truth):,} orders, imputation and five "
+        "features. Each forest used 100 trees, seed 42 and two workers. The 0.01 predictions also "
+        "supply Task 3. Each fitted cutoff determines the realised flagged proportion.",
+        table.to_markdown(floatfmt=".8f"),
+        *changes,
+        f"Highest measured forest F1 was {best:.8f} at contamination {winners}. "
+        f"On the same orders, z-score F1 was {rates.at['Z-score', 'F1']:.8f} and IQR F1 was "
+        f"{rates.at['IQR', 'F1']:.8f}. Repeated scoring on this synthetic benchmark provides "
+        "no independent estimate of performance on future orders.",
+        "### Part A skewness and masking",
+        f"Across {len(train_ids):,} imputed training orders, pandas Series.skew() gave adjusted sample "
+        f"skewness {raw:.8f} for basket value and {logged:.8f} after the natural log. The raw "
+        "distribution has a strong right tail. Symmetric z-score limits can fit such data poorly. "
+        "Many large baskets can raise the mean and standard deviation, moving the upper cutoff "
+        f"outward (here INR {stats['z_high']:.6f}) and masking less extreme anomalies. "
+        f"The z-score rule missed {int(comparison.at['Z-score', 'FN'])} labelled injections. "
+        "This benchmark cannot establish whether less extreme, unlabelled anomalies were masked.",
+    ])
+    # Bind review to reported evidence and the underlying benchmark and per-order forest flags.
+    fingerprint = hashlib.sha256()
+    for frame in (table, comparison, pd.concat([truth, *forests.values()], axis=1)):
+        fingerprint.update(frame.to_csv(lineterminator="\n").encode("utf-8"))
+    fingerprint.update(repr((raw, logged, float(stats["z_high"]))).encode("ascii"))
+    block, status = recommendation_block(fingerprint.hexdigest())
+    section = (evidence + "\n\n### Deployment recommendation and limitations\n\n"
+               + f"Current evidence SHA-256: `{fingerprint.hexdigest()}`.\n\n" + block
+               + "\n\nTask 5 remains pending.\n")
+    summary = ", ".join(f"{level:g}: {int(row['Flagged'])} flagged, F1 {row['F1']:.4f}"
+                        for level, row in table.iterrows())
+    return section, f"Sensitivity ({summary}). {status}"
+
+
 def run_anomaly_comparison() -> tuple[str, str]:
-    """Produce the Task 3 report section and terminal summary after evaluating all three detectors."""
+    """Produce both anomaly sections from one prepared matrix and three forest fits."""
     features, audit = prepare_orders(Path("data/train.csv"), Path("data/test.csv"))
     z_flags, iqr_flags, stats = basket_rules(features["order_value_inr"])
-    forest = isolation_flags(features)
+    forests = contamination_predictions(features)
+    forest = forests[0.01]
     predictions = {"Z-score": z_flags, "IQR": iqr_flags, "Isolation Forest": forest}
 
     # The detector inputs and flags are final before the benchmark IDs enter the analysis.
@@ -250,15 +357,16 @@ def run_anomaly_comparison() -> tuple[str, str]:
         f"{', '.join(fewest_extras.index)} ({int(fewest_extras['FP'].iloc[0])}). These outcomes "
         "measure detection of synthetic abnormal baskets. An unlabelled order is a benchmark negative. "
         "The benchmark provides no independent verification of real-world fraud or normal behaviour.", "",
-        "Task 3 numerical checks passed. Tasks 4–5 remain pending.", "",
+        "Task 3 numerical checks passed.", "",
     ])
     counts = ", ".join(f"{name} {int(count)}" for name, count in comparison["Flagged"].items())
     summary = f"{len(features):,} cleaned orders, {positives} benchmark positives. Flagged counts: {counts}."
-    return section, summary
+    sensitivity, sweep_summary = render_sensitivity(forests, truth, comparison, stats)
+    return section + "\n" + sensitivity, summary + " " + sweep_summary
 
 
 def main() -> None:
-    """Publish Tasks 1–3 together after all numerical and integrity checks."""
+    """Publish Tasks 1–4 together after all numerical and integrity checks."""
     before = protected_hashes()
     customers = pd.read_csv(CUSTOMERS, skip_blank_lines=False)
     example = verify_dunn_example()
@@ -277,7 +385,7 @@ def main() -> None:
         staged = Path(directory) / REPORT.name
         staged.write_text(report, encoding="utf-8")
         staged.replace(REPORT)
-    print(f"Tasks 1–3 passed. {len(customers):,} customers. Selected K={result.selected_k}. "
+    print(f"Tasks 1–4 numerical checks passed. {len(customers):,} customers. Selected K={result.selected_k}. "
           f"Customers by cluster: {profiles['Customers'].to_dict()}. "
           f"Components for 95% variance: {projection.components_95}. {anomaly_summary} Wrote {REPORT.as_posix()}.")
 

@@ -19,7 +19,7 @@ StandardScaler produced a 1,800 × 4 matrix by subtracting each fitted mean and 
 
 ### K-Means and distance checks
 
-Each K used the same matrix, k-means++ initialization, 10 starts, seed 42, Lloyd's algorithm, 300 maximum iterations and tolerance 0.0001. WCSS is the sum over customers of squared Euclidean distances to their assigned centroids. The independent sum agreed with fitted inertia (maximum absolute difference 4.547e-13, rtol=1e-10, atol=1e-9). Each fit assigned every customer once, with K nonempty groups and finite centroids.
+Each K used the same matrix, k-means++ initialization, 10 starts, seed 42, Lloyd's algorithm, 300 maximum iterations and tolerance 0.0001. WCSS is the sum over customers of squared Euclidean distances to their assigned centroids. The independent sum agreed with fitted inertia (maximum absolute difference 9.095e-13, rtol=1e-10, atol=1e-9). Each fit assigned every customer once, with K nonempty groups and finite centroids.
 
 The Dunn numerator is the smallest distance between customers in different clusters. The denominator is the largest distance between two distinct customers in the same cluster. Both use ordinary Euclidean distance on the standardised features. A singleton has diameter zero. A zero numerator is valid, while a zero maximum diameter leaves the ratio undefined.
 
@@ -151,4 +151,38 @@ Precision is TP/(TP+FP), recall is TP/(TP+FN) and F1 is 2TP/(2TP+FP+FN). A zero 
 
 Highest number of injections detected: Z-score, IQR (120 of 120). Fewest flags on unlabelled orders: Z-score (0). These outcomes measure detection of synthetic abnormal baskets. An unlabelled order is a benchmark negative. The benchmark provides no independent verification of real-world fraud or normal behaviour.
 
-Task 3 numerical checks passed. Tasks 4–5 remain pending.
+Task 3 numerical checks passed.
+
+## Task 4 — Sensitivity and limits
+
+All three prespecified settings used the same 11,960 orders, imputation and five features. Each forest used 100 trees, seed 42 and two workers. The 0.01 predictions also supply Task 3. Each fitted cutoff determines the realised flagged proportion.
+
+|   Contamination |      Flagged |   Flagged proportion |           TP |           FP |          FN |             TN |   Precision |     Recall |         F1 |
+|----------------:|-------------:|---------------------:|-------------:|-------------:|------------:|---------------:|------------:|-----------:|-----------:|
+|      0.00500000 |  60.00000000 |           0.00501672 |  60.00000000 |   0.00000000 | 60.00000000 | 11840.00000000 |  1.00000000 | 0.50000000 | 0.66666667 |
+|      0.01000000 | 120.00000000 |           0.01003344 | 117.00000000 |   3.00000000 |  3.00000000 | 11837.00000000 |  0.97500000 | 0.97500000 | 0.97500000 |
+|      0.02000000 | 240.00000000 |           0.02006689 | 120.00000000 | 120.00000000 |  0.00000000 | 11720.00000000 |  0.50000000 | 1.00000000 | 0.66666667 |
+
+From 0.005 to 0.01, true detections changed by +57 and false alarms by +3. Recall moved from 0.5000 to 0.9750 and precision from 1.0000 to 0.9750. The higher setting dropped 0 previously flagged orders (nested for this pair).
+
+From 0.01 to 0.02, true detections changed by +3 and false alarms by +117. Recall moved from 0.9750 to 1.0000 and precision from 0.9750 to 0.5000. The higher setting dropped 0 previously flagged orders (nested for this pair).
+
+Highest measured forest F1 was 0.97500000 at contamination 0.01. On the same orders, z-score F1 was 1.00000000 and IQR F1 was 0.86956522. Repeated scoring on this synthetic benchmark provides no independent estimate of performance on future orders.
+
+### Part A skewness and masking
+
+Across 9,568 imputed training orders, pandas Series.skew() gave adjusted sample skewness 10.57780076 for basket value and 0.66719356 after the natural log. The raw distribution has a strong right tail. Symmetric z-score limits can fit such data poorly. Many large baskets can raise the mean and standard deviation, moving the upper cutoff outward (here INR 9183.341730) and masking less extreme anomalies. The z-score rule missed 0 labelled injections. This benchmark cannot establish whether less extreme, unlabelled anomalies were masked.
+
+### Deployment recommendation and limitations
+
+Current evidence SHA-256: `34288a786955f1cba8a327ae2e3dd60a9a1eb32ae60cc6224e1bfbe31e34aabe`.
+
+<!-- task4-review reviewed 34288a786955f1cba8a327ae2e3dd60a9a1eb32ae60cc6224e1bfbe31e34aabe -->
+I recommend the Z-score rule as the initial detector for this synthetic basket-anomaly scenario. It identified all 120 injected anomalies without false positives (F1 = 1.00), outperforming IQR (0.8696) and Isolation Forest at its best contamination of 0.01 (0.975). However, Z-scores can fail on strongly skewed distributions or when numerous extreme observations inflate the mean and standard deviation, masking less extreme anomalies. Part A confirms strong positive skewness of 10.5778, reduced to 0.667194 after log transformation. The injected anomaly prevalence of approximately 1% and zero missed injections do not establish masking, but cannot exclude it for unlabelled anomalies. Before production deployment, validate on representative new orders and retain Isolation Forest as a multivariate challenger.
+
+*AI-use disclosure. This recommendation was drafted with AI assistance and reviewed by the student.*
+<!-- end-task4-review -->
+
+Reviewed recommendation retained.
+
+Task 5 remains pending.

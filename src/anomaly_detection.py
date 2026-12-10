@@ -95,6 +95,16 @@ def align_truth(order_ids: pd.Index, injected_ids: pd.Index) -> pd.Series:
     return pd.Series(order_ids.isin(injected_ids), dtype=bool, index=order_ids, name="Injected")
 
 
+def contamination_predictions(features: pd.DataFrame) -> dict[float, pd.Series]:
+    """Fit the three prespecified forests on identical rows before opening the truth file."""
+    predictions = {}
+    for contamination in (0.005, 0.01, 0.02):
+        flags = isolation_flags(features, contamination)
+        pd.testing.assert_index_equal(flags.index, features.index)
+        predictions[contamination] = flags
+    return predictions
+
+
 def score_flags(flags: pd.Series, truth: pd.Series) -> dict[str, int | float]:
     """Count each confusion cell, compute rates and compare with sklearn on ID-aligned orders."""
     if not flags.index.is_unique or not truth.index.is_unique or len(flags) != len(truth):
