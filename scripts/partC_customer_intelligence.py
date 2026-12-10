@@ -1,4 +1,4 @@
-"""Reproduce Part C Task 1 from the repository root with python -m scripts.partC_customer_intelligence."""
+"""Reproduce Part C Tasks 1 and 2 with python -m scripts.partC_customer_intelligence."""
 
 import hashlib
 from pathlib import Path
@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from src.segmentation import ELBOW_MARGIN, SegmentationResult, fit_customer_segments, verify_dunn_example
+from src.segmentation import (
+    ELBOW_MARGIN, SegmentationResult, SegmentProjection, fit_customer_segments, interpret_profiles,
+    project_segments, segment_profiles, verify_dunn_example, verify_task1_checkpoint,
+)
 
 
 CUSTOMERS = Path("data/customers.csv")
@@ -116,24 +119,91 @@ def render_report(result: SegmentationResult, example: tuple[float, float, float
         "WCSS rewards additional centroids. The elbow depends on the tested range and the stated margin. "
         "Dunn depends on two extreme point pairs and can be sensitive to overlapping groups or outliers. "
         "These synthetic customers describe one panel; segment stability on new customers is unverified.", "",
-        "Task 1 runtime checks passed. Tasks 2–5 remain pending.", "",
+        "Task 1 runtime checks passed. The selected fit is used in Task 2.", "",
+    ])
+
+
+def render_task2(result: SegmentationResult, profiles: pd.DataFrame, interpretations: pd.DataFrame,
+                 center_difference: float, projection: SegmentProjection) -> str:
+    """Render the measured profiles, proposed actions and PCA evidence for the same fitted groups."""
+    table = profiles.join(interpretations, validate="one_to_one")
+    coordinates = projection.coordinates.join(interpretations[["Segment"]], validate="one_to_one")
+    assert table["Segment"].is_unique and coordinates["Segment"].notna().all()
+    baseline = result.original.mean().to_frame().T
+    counts = profiles["Customers"]
+    return "\n".join([
+        "## Task 2 — Segment profiles and dimensionality reduction", "",
+        f"The profiles cover the same {len(result.original):,} customers and K={result.selected_k} fit "
+        "as Task 1. Customer IDs link each original measurement to its assigned group. "
+        "City and customer ID play no part in the profiles or PCA.", "",
+        "### Segment profiles and proposed actions", "",
+        "Each feature column gives its group mean. Basket values are in INR, monthly orders are "
+        "counts per month, and promotion and late-night shares are fractions from 0 to 1.", "",
+        table.to_markdown(floatfmt=".6f"), "",
+        "The following means across all customers provide a common reference for the three groups.", "",
+        baseline.to_markdown(index=False, floatfmt=".6f"), "",
+        "The first part of each name ranks the groups by mean monthly orders. The second uses the "
+        "largest absolute difference from the panel mean among basket value, promotion share and "
+        "late-night share, measured in panel standard deviations. Its sign indicates the direction. "
+        "Tied frequency ranks or a gap below 0.05 standard deviations between the two strongest "
+        "descriptors are flagged for review. Each action is a proposed pilot whose effect needs testing.", "",
+        "### Principal components", "",
+        "Full singular value decomposition of the four standardised customer features gives four "
+        "perpendicular directions ordered by variance. Each ratio is the fraction of total variance "
+        "along that direction. The cumulative column adds these fractions in order.", "",
+        projection.variance.to_markdown(floatfmt=".8f"), "",
+        f"PC1 and PC2 together retain {projection.variance.at['PC2', 'Cumulative (%)']:.6f}% of variance. "
+        f"The first cumulative ratio to reach 0.95 at full precision occurs at "
+        f"**{projection.components_95} component(s)**.", "",
+        "### Centroids in the first two components", "",
+        "The fitted PCA projects the three standardised K-Means centroids onto the same axes as the "
+        "customers. The assignments come from the original four-dimensional fit. Equivalent PCA "
+        "implementations can reverse an axis sign for every point while preserving the geometry.", "",
+        coordinates[["Segment", "PC1", "PC2"]].to_markdown(floatfmt=".8f"), "",
+        "### Runtime checks", "",
+        f"The selected K, WCSS, Dunn index and both adjacent WCSS reductions matched the verified Task 1 "
+        f"checkpoint (absolute tolerance 1e-7 for the metrics). The {len(counts)} nonempty groups "
+        f"accounted for {counts.sum():,} customers and {profiles['Panel (%)'].sum():.8f}% of the panel. "
+        "All group means were finite, and their customer-count-weighted averages reproduced the panel means. "
+        f"The largest absolute difference between a fitted centroid in original units and its assigned "
+        f"group mean was {center_difference:.3e} (absolute tolerance 1e-8 for both mean checks).", "",
+        "The input and score matrices each had 1,800 rows and four columns with matching customer IDs. "
+        "Scores, fitted PCA quantities and all three pairs of centroid coordinates were finite. "
+        "The component vectors were orthonormal and the four nonnegative variance ratios summed to one "
+        "(absolute tolerance 1e-10). The variance ordering and 95% crossing checks passed. "
+        f"The largest absolute difference between a projected centroid coordinate and the corresponding "
+        f"mean customer score was {projection.max_difference:.3e} (absolute tolerance 1e-8). "
+        "Source data and protected Part A/B artefacts retained their pre-run SHA-256 hashes.", "",
+        "### PCA limitation", "",
+        "PCA favours linear combinations with high variance, which can give little weight to a behaviour "
+        "that matters for marketing or separates two groups. A two-component view can therefore hide "
+        "differences in promotion use or late-night ordering that the four-feature segmentation retains.", "",
+        "Task 2 numerical checks passed. The proposed names and actions require student review. "
+        "Tasks 3–5 remain pending.", "",
     ])
 
 
 def main() -> None:
-    """Run only Task 1 and replace the Markdown report after the integrity checks succeed."""
+    """Reuse the Task 1 fit and publish both sections after all numerical and integrity checks."""
     before = protected_hashes()
     customers = pd.read_csv(CUSTOMERS, skip_blank_lines=False)
     example = verify_dunn_example()
     result = fit_customer_segments(customers)
-    report = render_report(result, example, before[CUSTOMERS])
+    verify_task1_checkpoint(result)
+    profiles, center_difference = segment_profiles(result)
+    interpretations = interpret_profiles(result, profiles)
+    projection = project_segments(result)
+    report = render_report(result, example, before[CUSTOMERS]) + "\n" + render_task2(
+        result, profiles, interpretations, center_difference, projection
+    )
     assert protected_hashes() == before, "A source dataset or completed Part A/B artefact changed during the run."
     with TemporaryDirectory(dir=REPORT.parent) as directory:
         staged = Path(directory) / REPORT.name
         staged.write_text(report, encoding="utf-8")
         staged.replace(REPORT)
-    print(f"Task 1 checks passed for {len(customers):,} customers. Selected K={result.selected_k}. "
-          f"Wrote {REPORT.as_posix()}.")
+    print(f"Tasks 1 and 2 passed for {len(customers):,} customers. Selected K={result.selected_k}. "
+          f"Customers by cluster: {profiles['Customers'].to_dict()}. "
+          f"Components for 95% variance: {projection.components_95}. Wrote {REPORT.as_posix()}.")
 
 
 if __name__ == "__main__":

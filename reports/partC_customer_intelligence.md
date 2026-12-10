@@ -19,7 +19,7 @@ StandardScaler produced a 1,800 × 4 matrix by subtracting each fitted mean and 
 
 ### K-Means and distance checks
 
-Each K used the same matrix, k-means++ initialization, 10 starts, seed 42, Lloyd's algorithm, 300 maximum iterations and tolerance 0.0001. WCSS is the sum over customers of squared Euclidean distances to their assigned centroids. The independent sum agreed with fitted inertia (maximum absolute difference 1.137e-13, rtol=1e-10, atol=1e-9). Each fit assigned every customer once, with K nonempty groups and finite centroids.
+Each K used the same matrix, k-means++ initialization, 10 starts, seed 42, Lloyd's algorithm, 300 maximum iterations and tolerance 0.0001. WCSS is the sum over customers of squared Euclidean distances to their assigned centroids. The independent sum agreed with fitted inertia (maximum absolute difference 4.547e-13, rtol=1e-10, atol=1e-9). Each fit assigned every customer once, with K nonempty groups and finite centroids.
 
 The Dunn numerator is the smallest distance between customers in different clusters. The denominator is the largest distance between two distinct customers in the same cluster. Both use ordinary Euclidean distance on the standardised features. A singleton has diameter zero. A zero numerator is valid, while a zero maximum diameter leaves the ratio undefined.
 
@@ -54,4 +54,61 @@ The selected solution also attains the highest Dunn index in the six fits.
 
 WCSS rewards additional centroids. The elbow depends on the tested range and the stated margin. Dunn depends on two extreme point pairs and can be sensitive to overlapping groups or outliers. These synthetic customers describe one panel; segment stability on new customers is unverified.
 
-Task 1 runtime checks passed. Tasks 2–5 remain pending.
+Task 1 runtime checks passed. The selected fit is used in Task 2.
+
+## Task 2 — Segment profiles and dimensionality reduction
+
+The profiles cover the same 1,800 customers and K=3 fit as Task 1. Customer IDs link each original measurement to its assigned group. City and customer ID play no part in the profiles or PCA.
+
+### Segment profiles and proposed actions
+
+Each feature column gives its group mean. Basket values are in INR, monthly orders are counts per month, and promotion and late-night shares are fractions from 0 to 1.
+
+|   cluster |   Customers |   Panel (%) |   monthly_orders |   avg_order_value_inr |   promo_share |   late_night_share | Segment                         | Evidence                                                                                                            | Proposed pilot                                |
+|----------:|------------:|------------:|-----------------:|----------------------:|--------------:|-------------------:|:--------------------------------|:--------------------------------------------------------------------------------------------------------------------|:----------------------------------------------|
+|         0 |         338 |   18.777778 |         5.075976 |            647.267929 |      0.150118 |           0.401598 | Mid-frequency late-night buyers | 5.08 orders/month vs panel 5.49 (rank 2/3, low to high). late_night_share 0.4016 vs panel 0.1344 (+1.94 SD).        | Pilot extended availability at night.         |
+|         1 |         842 |   46.777778 |         3.063040 |            280.618480 |      0.100843 |           0.054454 | Occasional small-basket buyers  | 3.06 orders/month vs panel 5.49 (rank 1/3, low to high). avg_order_value_inr 280.6185 vs panel 397.9288 (-0.82 SD). | Test a low-priced side dish at checkout.      |
+|         2 |         620 |   34.444444 |         9.007887 |            421.313806 |      0.450790 |           0.097419 | Frequent promotion users        | 9.01 orders/month vs panel 5.49 (rank 3/3, low to high). promo_share 0.4508 vs panel 0.2306 (+1.29 SD).             | Test a targeted voucher with a holdout group. |
+
+The following means across all customers provide a common reference for the three groups.
+
+|   monthly_orders |   avg_order_value_inr |   promo_share |   late_night_share |
+|-----------------:|----------------------:|--------------:|-------------------:|
+|         5.488694 |            397.928822 |      0.230633 |           0.134439 |
+
+The first part of each name ranks the groups by mean monthly orders. The second uses the largest absolute difference from the panel mean among basket value, promotion share and late-night share, measured in panel standard deviations. Its sign indicates the direction. Tied frequency ranks or a gap below 0.05 standard deviations between the two strongest descriptors are flagged for review. Each action is a proposed pilot whose effect needs testing.
+
+### Principal components
+
+Full singular value decomposition of the four standardised customer features gives four perpendicular directions ordered by variance. Each ratio is the fraction of total variance along that direction. The cumulative column adds these fractions in order.
+
+| Component   |   Variance ratio |   Variance (%) |   Cumulative (%) |
+|:------------|-----------------:|---------------:|-----------------:|
+| PC1         |       0.53410529 |    53.41052932 |      53.41052932 |
+| PC2         |       0.40457350 |    40.45734959 |      93.86787891 |
+| PC3         |       0.03369914 |     3.36991432 |      97.23779324 |
+| PC4         |       0.02762207 |     2.76220676 |     100.00000000 |
+
+PC1 and PC2 together retain 93.867879% of variance. The first cumulative ratio to reach 0.95 at full precision occurs at **3 component(s)**.
+
+### Centroids in the first two components
+
+The fitted PCA projects the three standardised K-Means centroids onto the same axes as the customers. The assignments come from the original four-dimensional fit. Equivalent PCA implementations can reverse an axis sign for every point while preserving the geometry.
+
+|   cluster | Segment                         |         PC1 |         PC2 |
+|----------:|:--------------------------------|------------:|------------:|
+|         0 | Mid-frequency late-night buyers |  1.43395987 |  2.23046275 |
+|         1 | Occasional small-basket buyers  | -1.51057806 |  0.03980723 |
+|         2 | Frequent promotion users        |  1.26972305 | -1.27002273 |
+
+### Runtime checks
+
+The selected K, WCSS, Dunn index and both adjacent WCSS reductions matched the verified Task 1 checkpoint (absolute tolerance 1e-7 for the metrics). The 3 nonempty groups accounted for 1,800 customers and 100.00000000% of the panel. All group means were finite, and their customer-count-weighted averages reproduced the panel means. The largest absolute difference between a fitted centroid in original units and its assigned group mean was 1.110e-16 (absolute tolerance 1e-8 for both mean checks).
+
+The input and score matrices each had 1,800 rows and four columns with matching customer IDs. Scores, fitted PCA quantities and all three pairs of centroid coordinates were finite. The component vectors were orthonormal and the four nonnegative variance ratios summed to one (absolute tolerance 1e-10). The variance ordering and 95% crossing checks passed. The largest absolute difference between a projected centroid coordinate and the corresponding mean customer score was 6.661e-16 (absolute tolerance 1e-8). Source data and protected Part A/B artefacts retained their pre-run SHA-256 hashes.
+
+### PCA limitation
+
+PCA favours linear combinations with high variance, which can give little weight to a behaviour that matters for marketing or separates two groups. A two-component view can therefore hide differences in promotion use or late-night ordering that the four-feature segmentation retains.
+
+Task 2 numerical checks passed. The proposed names and actions require student review. Tasks 3–5 remain pending.
