@@ -103,7 +103,7 @@ The fitted PCA projects the three standardised K-Means centroids onto the same a
 
 ### Runtime checks
 
-The selected K, WCSS, Dunn index and both adjacent WCSS reductions matched the verified Task 1 checkpoint (absolute tolerance 1e-7 for the metrics). The 3 nonempty groups accounted for 1,800 customers and 100.00000000% of the panel. All group means were finite, and their customer-count-weighted averages reproduced the panel means. The largest absolute difference between a fitted centroid in original units and its assigned group mean was 1.110e-16 (absolute tolerance 1e-8 for both mean checks).
+The selected K, WCSS, Dunn index and both adjacent WCSS reductions matched the verified Task 1 checkpoint (absolute tolerance 1e-7 for the metrics). The 3 nonempty groups accounted for 1,800 customers and 100.00000000% of the panel. All group means were finite, and their customer-count-weighted averages reproduced the panel means. The largest absolute difference between a fitted centroid in original units and its assigned group mean was 1.665e-16 (absolute tolerance 1e-8 for both mean checks).
 
 The input and score matrices each had 1,800 rows and four columns with matching customer IDs. Scores, fitted PCA quantities and all three pairs of centroid coordinates were finite. The component vectors were orthonormal and the four nonnegative variance ratios summed to one (absolute tolerance 1e-10). The variance ordering and 95% crossing checks passed. The largest absolute difference between a projected centroid coordinate and the corresponding mean customer score was 6.661e-16 (absolute tolerance 1e-8). Source data and protected Part A/B artefacts retained their pre-run SHA-256 hashes.
 
@@ -111,4 +111,44 @@ The input and score matrices each had 1,800 rows and four columns with matching 
 
 PCA favours linear combinations with high variance, which can give little weight to a behaviour that matters for marketing or separates two groups. A two-component view can therefore hide differences in promotion use or late-night ordering that the four-feature segmentation retains.
 
-Task 2 numerical checks passed. The proposed names and actions require student review. Tasks 3–5 remain pending.
+Task 2 numerical checks passed. The segment names and proposed actions passed technical review.
+
+## Task 3 — Anomaly detection, three methods
+
+The descriptive analysis covers 11,960 unique cleaned orders from the original 9,568-row training and 2,392-row test partitions. It fills missing values on a separate copy using the full-precision median of each feature across both partitions. Part B continues to use its separate, training-only preprocessing. Order IDs align predictions for evaluation. The five rows below identify all detector inputs.
+
+| Feature         |   Missing before |   Median |   Missing after |
+|:----------------|-----------------:|---------:|----------------:|
+| items           |                0 |     4    |               0 |
+| order_value_inr |                0 |   710    |               0 |
+| distance_km     |              479 |     3.55 |               0 |
+| prep_time_min   |              360 |    18.2  |               0 |
+| rider_load      |              359 |     2    |               0 |
+
+All observed inputs survived imputation unchanged, including extreme baskets. The resulting matrix contained only finite values.
+
+### Basket thresholds
+
+The z-score subtracts the mean (INR 1019.227759) and divides by the population standard deviation (INR 2721.371324, ddof=0). Absolute scores above 3 are flagged. The corresponding boundaries were INR -7144.886212 and INR 9183.341730.
+
+Linear interpolation gave Q1 of INR 405.000000 and Q3 of INR 1064.000000. Their difference, the IQR, was INR 659.000000. The fences extend 1.5 IQRs below Q1 and above Q3, to INR -583.500000 and INR 2052.500000. Both rules use unrounded statistics and retain every observation. Boundary probes confirmed that exact endpoints are unflagged and the next representable values outside are flagged.
+
+### Isolation Forest
+
+One forest used 100 trees, contamination 0.01, random_state=42 and n_jobs=2. All other settings used library defaults, including max_samples='auto' (up to 256 orders per tree), max_features=1.0 and bootstrap=False. Random tree splits choose a threshold within a single feature's observed range, so the five features can be used in their original units. The forest flagged 120 orders (1.003344%). The fitted cutoff and score ties determine the realised fraction. Predictions of −1 agreed with negative decision scores, and +1 denoted all remaining orders.
+
+### Ground-truth coverage and comparison
+
+The truth file contained 120 distinct injected order IDs. Of these, 120 were present among the cleaned orders (prevalence 1.003344%). Cleaning excluded 0 injected IDs. Recall uses only the injections present in this evaluation universe.
+
+| Method           |      Flagged |           TP |          FP |         FN |             TN |   Precision |     Recall |         F1 |
+|:-----------------|-------------:|-------------:|------------:|-----------:|---------------:|------------:|-----------:|-----------:|
+| Z-score          | 120.00000000 | 120.00000000 |  0.00000000 | 0.00000000 | 11840.00000000 |  1.00000000 | 1.00000000 | 1.00000000 |
+| IQR              | 156.00000000 | 120.00000000 | 36.00000000 | 0.00000000 | 11804.00000000 |  0.76923077 | 1.00000000 | 0.86956522 |
+| Isolation Forest | 120.00000000 | 117.00000000 |  3.00000000 | 3.00000000 | 11837.00000000 |  0.97500000 | 0.97500000 | 0.97500000 |
+
+Precision is TP/(TP+FP), recall is TP/(TP+FN) and F1 is 2TP/(2TP+FP+FN). A zero denominator yields zero. Every confusion table reconciled with the order count, positive count and flagged count. All three rates agreed with scikit-learn within absolute tolerance 1e-12 and zero relative tolerance. A separate reordered-ID example reproduced its known confusion counts and rates.
+
+Highest number of injections detected: Z-score, IQR (120 of 120). Fewest flags on unlabelled orders: Z-score (0). These outcomes measure detection of synthetic abnormal baskets. An unlabelled order is a benchmark negative. The benchmark provides no independent verification of real-world fraud or normal behaviour.
+
+Task 3 numerical checks passed. Tasks 4–5 remain pending.

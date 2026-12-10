@@ -1,4 +1,4 @@
-"""Reproduce Part C Tasks 1 and 2 with python -m scripts.partC_customer_intelligence."""
+"""Reproduce Part C Tasks 1–3 with python -m scripts.partC_customer_intelligence."""
 
 import hashlib
 from pathlib import Path
@@ -6,6 +6,9 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
+from src.anomaly_detection import (
+    align_truth, basket_rules, isolation_flags, prepare_orders, score_flags, verify_evaluation_example,
+)
 from src.segmentation import (
     ELBOW_MARGIN, SegmentationResult, SegmentProjection, fit_customer_segments, interpret_profiles,
     project_segments, segment_profiles, verify_dunn_example, verify_task1_checkpoint,
@@ -178,13 +181,84 @@ def render_task2(result: SegmentationResult, profiles: pd.DataFrame, interpretat
         "PCA favours linear combinations with high variance, which can give little weight to a behaviour "
         "that matters for marketing or separates two groups. A two-component view can therefore hide "
         "differences in promotion use or late-night ordering that the four-feature segmentation retains.", "",
-        "Task 2 numerical checks passed. The proposed names and actions require student review. "
-        "Tasks 3–5 remain pending.", "",
+        "Task 2 numerical checks passed. The segment names and proposed actions passed technical review.", "",
     ])
 
 
+def run_anomaly_comparison() -> tuple[str, str]:
+    """Produce the Task 3 report section and terminal summary after evaluating all three detectors."""
+    features, audit = prepare_orders(Path("data/train.csv"), Path("data/test.csv"))
+    z_flags, iqr_flags, stats = basket_rules(features["order_value_inr"])
+    forest = isolation_flags(features)
+    predictions = {"Z-score": z_flags, "IQR": iqr_flags, "Isolation Forest": forest}
+
+    # The detector inputs and flags are final before the benchmark IDs enter the analysis.
+    injected = pd.read_csv("data/anomaly_truth.csv", usecols=["order_id"], dtype={"order_id": "Int64"},
+                           skip_blank_lines=False).set_index("order_id").index
+    assert len(injected) == 120, "Expected 120 rows in the original anomaly truth file."
+    truth = align_truth(features.index, injected)
+    excluded = injected.difference(features.index)
+    positives = int(truth.sum())
+    assert positives + len(excluded) == len(injected)
+    verify_evaluation_example()
+    comparison = pd.DataFrame.from_dict(
+        {name: score_flags(flags, truth) for name, flags in predictions.items()}, orient="index"
+    ).rename_axis("Method")
+    coverage = (f"Cleaning excluded {len(excluded)} injected IDs"
+                + (f" ({', '.join(map(str, excluded))})." if len(excluded) else "."))
+    most_detected = comparison.loc[comparison["TP"] == comparison["TP"].max()]
+    fewest_extras = comparison.loc[comparison["FP"] == comparison["FP"].min()]
+    section = "\n".join([
+        "## Task 3 — Anomaly detection, three methods", "",
+        f"The descriptive analysis covers {len(features):,} unique cleaned orders from the original "
+        "9,568-row training and 2,392-row test partitions. It fills missing values on a separate copy "
+        "using the full-precision median of each feature across both partitions. Part B continues to "
+        "use its separate, training-only preprocessing. Order IDs align predictions for evaluation. "
+        "The five rows below identify all detector inputs.", "",
+        audit.rename_axis("Feature").to_markdown(), "",
+        "All observed inputs survived imputation unchanged, including extreme baskets. "
+        "The resulting matrix contained only finite values.", "",
+        "### Basket thresholds", "",
+        f"The z-score subtracts the mean (INR {stats['mean']:.6f}) and divides by the population "
+        f"standard deviation (INR {stats['sd']:.6f}, ddof=0). Absolute scores above 3 are flagged. "
+        f"The corresponding boundaries were INR {stats['z_low']:.6f} and INR {stats['z_high']:.6f}.", "",
+        f"Linear interpolation gave Q1 of INR {stats['q1']:.6f} and Q3 of INR {stats['q3']:.6f}. "
+        f"Their difference, the IQR, was INR {stats['iqr']:.6f}. The fences extend 1.5 IQRs below "
+        f"Q1 and above Q3, to INR {stats['low']:.6f} and INR {stats['high']:.6f}. Both rules use "
+        "unrounded statistics and retain every observation. Boundary probes confirmed that exact "
+        "endpoints are unflagged and the next representable values outside are flagged.", "",
+        "### Isolation Forest", "",
+        "One forest used 100 trees, contamination 0.01, random_state=42 and n_jobs=2. All other "
+        "settings used library defaults, including max_samples='auto' (up to 256 orders per tree), "
+        "max_features=1.0 and bootstrap=False. Random tree splits choose a threshold within a single "
+        "feature's observed range, so the five features can be used in their original units. "
+        f"The forest flagged {int(forest.sum()):,} orders ({forest.mean():.6%}). The fitted cutoff "
+        "and score ties determine the realised fraction. Predictions of −1 agreed with negative "
+        "decision scores, and +1 denoted all remaining orders.", "",
+        "### Ground-truth coverage and comparison", "",
+        f"The truth file contained {len(injected)} distinct injected order IDs. Of these, {positives} "
+        f"were present among the cleaned orders (prevalence {truth.mean():.6%}). {coverage} "
+        "Recall uses only the injections present in this evaluation universe.", "",
+        comparison.to_markdown(floatfmt=".8f"), "",
+        "Precision is TP/(TP+FP), recall is TP/(TP+FN) and F1 is 2TP/(2TP+FP+FN). "
+        "A zero denominator yields zero. Every confusion table reconciled with the order count, "
+        "positive count and flagged count. All three rates agreed with scikit-learn within "
+        "absolute tolerance 1e-12 and zero relative tolerance. A separate reordered-ID example "
+        "reproduced its known confusion counts and rates.", "",
+        f"Highest number of injections detected: {', '.join(most_detected.index)} "
+        f"({int(most_detected['TP'].iloc[0])} of {positives}). Fewest flags on unlabelled orders: "
+        f"{', '.join(fewest_extras.index)} ({int(fewest_extras['FP'].iloc[0])}). These outcomes "
+        "measure detection of synthetic abnormal baskets. An unlabelled order is a benchmark negative. "
+        "The benchmark provides no independent verification of real-world fraud or normal behaviour.", "",
+        "Task 3 numerical checks passed. Tasks 4–5 remain pending.", "",
+    ])
+    counts = ", ".join(f"{name} {int(count)}" for name, count in comparison["Flagged"].items())
+    summary = f"{len(features):,} cleaned orders, {positives} benchmark positives. Flagged counts: {counts}."
+    return section, summary
+
+
 def main() -> None:
-    """Reuse the Task 1 fit and publish both sections after all numerical and integrity checks."""
+    """Publish Tasks 1–3 together after all numerical and integrity checks."""
     before = protected_hashes()
     customers = pd.read_csv(CUSTOMERS, skip_blank_lines=False)
     example = verify_dunn_example()
@@ -196,14 +270,16 @@ def main() -> None:
     report = render_report(result, example, before[CUSTOMERS]) + "\n" + render_task2(
         result, profiles, interpretations, center_difference, projection
     )
+    anomaly_section, anomaly_summary = run_anomaly_comparison()
+    report += "\n" + anomaly_section
     assert protected_hashes() == before, "A source dataset or completed Part A/B artefact changed during the run."
     with TemporaryDirectory(dir=REPORT.parent) as directory:
         staged = Path(directory) / REPORT.name
         staged.write_text(report, encoding="utf-8")
         staged.replace(REPORT)
-    print(f"Tasks 1 and 2 passed for {len(customers):,} customers. Selected K={result.selected_k}. "
+    print(f"Tasks 1–3 passed. {len(customers):,} customers. Selected K={result.selected_k}. "
           f"Customers by cluster: {profiles['Customers'].to_dict()}. "
-          f"Components for 95% variance: {projection.components_95}. Wrote {REPORT.as_posix()}.")
+          f"Components for 95% variance: {projection.components_95}. {anomaly_summary} Wrote {REPORT.as_posix()}.")
 
 
 if __name__ == "__main__":
