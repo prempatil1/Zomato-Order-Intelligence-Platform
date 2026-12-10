@@ -1,4 +1,4 @@
-"""Verify neural challenger Tasks 17–19 from the repository root with python -m scripts.partB_neural."""
+"""Verify neural challenger Tasks 17–20 from the repository root with python -m scripts.partB_neural."""
 
 import hashlib
 import math
@@ -25,11 +25,14 @@ from src.neural import (
     CancellationMLP, TrainingEpoch, ValidationEpoch, evaluate_validation, make_adam,
     make_cancellation_loss, train_one_epoch,
 )
+from src.neural_checkpoint import CHECKPOINT_PATH, BestEpoch, CheckpointEvidence, capture_best, publish_best
 
 
 REPORT_PATH = Path("reports/partB_neural_challenger.md")
 MODEL_SHA256 = "0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0"
 SEED = 42
+MAX_EPOCHS = 60
+EARLY_STOPPING_PATIENCE = 8
 
 
 @dataclass(frozen=True)
@@ -467,8 +470,8 @@ def adam_step_counts(optimizer: torch.optim.Adam) -> dict[int, float]:
 
 
 def verify_updates(model: CancellationMLP, optimizer: torch.optim.Adam, before: dict[str, torch.Tensor],
-                   epoch: TrainingEpoch, expected_parameters: int) -> pd.DataFrame:
-    """Compare trained tensors, Adam counters and both BatchNorm layers with the initialized checkpoint."""
+                   epoch: TrainingEpoch, expected_parameters: int, previous_steps: int) -> pd.DataFrame:
+    """Check one epoch's changes and the cumulative Adam and BatchNorm counters."""
     parameters = {name: p for name, p in model.named_parameters() if p.requires_grad}
     scalar_count = sum(p.numel() for p in parameters.values())
     assert scalar_count == expected_parameters
@@ -478,10 +481,12 @@ def verify_updates(model: CancellationMLP, optimizer: torch.optim.Adam, before: 
         assert torch.isfinite(current).all().item(), f"Non-finite parameter after training: {name}."
         deltas.append((current - before[name]).abs().max().item())
     changed = sum(delta > 0 for delta in deltas)
-    assert changed > 0, "Adam did not change any trainable model tensor."
+    if previous_steps == 0:
+        assert changed > 0, "Adam did not change any trainable model tensor during the first epoch."
     counters = adam_step_counts(optimizer)
     assert counters.keys() == {id(p) for p in parameters.values()}, "Adam state membership differs."
-    assert set(counters.values()) == {epoch.optimizer_steps}, "Adam step counters disagree with batch updates."
+    cumulative = previous_steps + epoch.optimizer_steps
+    assert set(counters.values()) == {cumulative}, "Adam step counters disagree with cumulative updates."
     rows = [
         ("Trainable scalar parameters", str(scalar_count)),
         ("Trainable tensors changed", f"{changed} of {len(parameters)}"),
@@ -494,6 +499,7 @@ def verify_updates(model: CancellationMLP, optimizer: torch.optim.Adam, before: 
             initial = before[f"{name}.num_batches_tracked"].item()
             current = layer.num_batches_tracked.item()
             assert current - initial == len(epoch.batch_sizes), f"Unexpected BatchNorm batch count for {name}."
+            assert current == cumulative, f"Unexpected cumulative BatchNorm count for {name}."
             assert torch.isfinite(layer.running_mean).all() and torch.isfinite(layer.running_var).all()
             assert (layer.running_var >= 0).all(), f"Invalid BatchNorm running variance for {name}."
             rows.append((f"BatchNorm {name} batch counter", f"{initial} → {current}"))
@@ -521,27 +527,11 @@ def verify_validation(model: CancellationMLP, loader: DataLoader, criterion: nn.
     return result
 
 
-def run_demonstration(model: CancellationMLP, data: TrainingInputs, parameter_count: int) -> str:
-    """Train the verified initial model for exactly one epoch and report the internal validation evidence."""
-    fitting, validation = split_training_orders(data)
-    fit_loader, val_loader = make_loaders(fitting, validation)
-    criterion = make_cancellation_loss(fitting.targets)
-    weight = criterion.pos_weight
+def render_first_epoch(data: TrainingInputs, fitting: InternalOrders, validation: InternalOrders,
+                       fit_loader: DataLoader, val_loader: DataLoader, training: TrainingEpoch,
+                       evaluated: ValidationEpoch, updates: pd.DataFrame, weight: torch.Tensor, lr: float) -> str:
+    """Regenerate Task 19 evidence from epoch one of the fresh training run."""
     fit_ratio = fitting.negatives / fitting.positives
-    assert weight.shape == (1,) and weight.dtype == torch.float32 and weight.device.type == "cpu"
-    assert torch.equal(weight, fitting.targets.new_tensor([fit_ratio])), "Incorrect fitting-only loss weight."
-    optimizer = make_adam(model)
-    assert not optimizer.state and all(p.grad is None for p in model.parameters())
-    before = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
-    print(f"Starting demonstration epoch 1 on {len(fitting.order_ids):,} fitting orders.", flush=True)
-    training = train_one_epoch(model, fit_loader, criterion, optimizer)
-    assert training.batch_sizes == (256,) * 29 + (230,), "Unexpected fitting batch sizes."
-    updates = verify_updates(model, optimizer, before, training, parameter_count)
-    print(f"Completed {training.optimizer_steps} updates. Evaluating {len(validation.order_ids):,} orders.", flush=True)
-    evaluated = verify_validation(model, val_loader, criterion, optimizer)
-    assert evaluated.batch_sizes == (256,) * 7 + (122,), "Unexpected validation batch sizes."
-    assert torch.equal(evaluated.targets, validation.targets)
-
     split_rows = []
     loader_rows = []
     for name, subset, loader, result in [
@@ -562,13 +552,10 @@ def run_demonstration(model: CancellationMLP, data: TrainingInputs, parameter_co
         "Partition", "Sampler", "Shuffle", "Batch size", "Drop last", "Workers", "Batches", "Full batches",
         "Last batch", "Orders processed",
     ])
-    lr = optimizer.param_groups[0]["lr"]
     metrics = pd.DataFrame([(1, training.loss, evaluated.loss, evaluated.average_precision, lr, training.optimizer_steps)],
                           columns=["Epoch", "Training weighted BCE", "Validation weighted BCE", "Validation AP",
                                    "Learning rate", "Optimizer steps"])
     full_ratio = (data.targets == 0).sum().item() / (data.targets == 1).sum().item()
-    print(f"Epoch 1: training BCE {training.loss:.8f}, validation BCE {evaluated.loss:.8f}, "
-          f"validation AP {evaluated.average_precision:.8f}, prevalence {evaluated.no_skill_ap:.8f}, lr {lr:g}.")
     return "\n".join([
         "## Task 19 — Mini-batch training and validation", "",
         "### Internal split and data integrity", "",
@@ -622,15 +609,236 @@ def run_demonstration(model: CancellationMLP, data: TrainingInputs, parameter_co
         "### One-epoch training-loop verification", "",
         metrics.to_markdown(index=False, floatfmt=(".0f", ".8f", ".8f", ".8f", ".6f", ".0f")), "",
         "### Limitations and next steps", "",
-        "One epoch verifies the training and evaluation machinery. Final model selection requires a separate "
-        "run. Task 20 will start from fresh seed-42 initialization with the same split and epoch functions, "
-        "then add scheduling and validation-AP early stopping. Its epoch budget starts at zero.", "",
-        "Task 19 checks passed. Tasks 20–21 remain pending.", "",
+        "This first epoch verifies the training and evaluation machinery and counts toward the fresh "
+        "Task 20 run's 60-epoch budget.", "",
+        "Task 19 checks passed.", "",
+    ])
+
+
+@dataclass(frozen=True)
+class EpochRecord:
+    epoch: int
+    train_loss: float
+    validation_loss: float
+    ap: float
+    lr_used: float
+    lr_next: float
+    reduced: bool
+    new_best: bool
+    best_ap: float
+    wait: int
+    updates: int
+    cumulative_updates: int
+
+
+def verify_history(history: list[EpochRecord], best: BestEpoch, stop_reason: str) -> None:
+    """Replay selection, plateau timing and update counts from the unrounded records without training."""
+    assert 1 <= len(history) <= MAX_EPOCHS
+    scores = [row.ap for row in history]
+    assert best.ap == max(scores) and best.epoch == scores.index(max(scores)) + 1
+    expected_lr = 0.001
+    scheduler_wait = 0
+    total_updates = 0
+    for epoch, row in enumerate(history, start=1):
+        prefix = scores[:epoch]
+        peak = max(prefix)
+        first_peak_epoch = prefix.index(peak) + 1
+        assert row.epoch == epoch and row.best_ap == peak and row.new_best == (epoch == first_peak_epoch)
+        assert row.wait == epoch - first_peak_epoch
+        if epoch < len(history):
+            assert row.wait < EARLY_STOPPING_PATIENCE, "Training continued past the stopping condition."
+        total_updates += row.updates
+        assert row.updates == 30 and row.cumulative_updates == total_updates == 30 * epoch
+        assert row.lr_used == expected_lr and math.isfinite(row.lr_used) and row.lr_used > 0
+        scheduler_wait = 0 if row.new_best else scheduler_wait + 1
+        if scheduler_wait > 3:
+            candidate = max(expected_lr * 0.5, 1e-6)
+            if expected_lr - candidate > 1e-8:
+                expected_lr = candidate
+            scheduler_wait = 0
+        assert row.lr_next == expected_lr and 0 < row.lr_next <= row.lr_used
+        assert row.reduced == (row.lr_next < row.lr_used)
+    patience_reached = history[-1].wait == EARLY_STOPPING_PATIENCE
+    assert patience_reached or len(history) == MAX_EPOCHS, "Training ended before either stopping condition."
+    assert stop_reason == ("validation AP patience reached" if patience_reached else "epoch cap reached")
+
+
+def train_and_publish(model: CancellationMLP, data: TrainingInputs, model_digest: str,
+                      manual_total: int, parameter_count: int) -> str:
+    """Run a single fresh fit, select by full-validation AP, then verify and publish its best state."""
+    fitting, validation = split_training_orders(data)
+    fit_loader, val_loader = make_loaders(fitting, validation)
+    criterion = make_cancellation_loss(fitting.targets)
+    expected_weight = fitting.targets.new_tensor([fitting.negatives / fitting.positives])
+    weight = criterion.pos_weight
+    assert weight.shape == (1,) and weight.dtype == torch.float32 and weight.device.type == "cpu"
+    assert torch.equal(weight, expected_weight), "Incorrect fitting-only loss weight."
+    optimizer = make_adam(model)
+    assert not optimizer.state and all(p.grad is None for p in model.parameters())
+    assert optimizer.param_groups[0]["lr"] == 0.001
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="max", factor=0.5, patience=3, threshold=0.0, threshold_mode="abs",
+        cooldown=0, min_lr=1e-6, eps=1e-8,
+    )
+    history: list[EpochRecord] = []
+    best: BestEpoch | None = None
+    wait = 0
+    cumulative_updates = 0
+    stop_reason = "epoch cap reached"
+    for epoch in range(1, MAX_EPOCHS + 1):
+        lr_used = optimizer.param_groups[0]["lr"]
+        before = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
+        training = train_one_epoch(model, fit_loader, criterion, optimizer)
+        assert training.rows == len(fitting.order_ids) and training.batch_sizes == (256,) * 29 + (230,)
+        assert training.optimizer_steps == len(training.batch_sizes)
+        updates = verify_updates(model, optimizer, before, training, parameter_count, cumulative_updates)
+        cumulative_updates += training.optimizer_steps
+        assert cumulative_updates == epoch * len(fit_loader)
+        evaluated = verify_validation(model, val_loader, criterion, optimizer)
+        assert evaluated.rows == len(validation.order_ids) and evaluated.batch_sizes == (256,) * 7 + (122,)
+        assert torch.equal(evaluated.targets, validation.targets) and torch.equal(criterion.pos_weight, expected_weight)
+        assert all(math.isfinite(value) and value >= 0 for value in (training.loss, evaluated.loss))
+        validation_ap = evaluated.average_precision
+        assert 0 <= validation_ap <= 1, "Invalid full-validation AP."
+        if epoch == 1:
+            first_section = render_first_epoch(data, fitting, validation, fit_loader, val_loader, training,
+                                              evaluated, updates, weight, lr_used)
+
+        new_best = best is None or validation_ap > best.ap
+        if new_best:
+            best = capture_best(epoch, model, evaluated)
+            wait = 0
+        else:
+            wait += 1
+        assert best is not None
+        adam_before_scheduler = adam_step_counts(optimizer)
+        scheduler.step(validation_ap)
+        lr_next = optimizer.param_groups[0]["lr"]
+        assert adam_step_counts(optimizer) == adam_before_scheduler, "Scheduler changed Adam step counters."
+        reduced = lr_next < lr_used
+        history.append(EpochRecord(epoch, training.loss, evaluated.loss, validation_ap, lr_used, lr_next,
+                                   reduced, new_best, best.ap, wait, training.optimizer_steps, cumulative_updates))
+        next_rate = f" -> {lr_next:g}" if reduced else ""
+        print(f"Epoch {epoch:02d}  train BCE {training.loss:.8f}  val BCE {evaluated.loss:.8f}  "
+              f"val AP {validation_ap:.10f}  lr {lr_used:g}{next_rate}  wait {wait}/{EARLY_STOPPING_PATIENCE}",
+              flush=True)
+        # Patience takes precedence if its eighth miss falls on epoch 60.
+        if wait == EARLY_STOPPING_PATIENCE:
+            stop_reason = "validation AP patience reached"
+            break
+
+    assert best is not None and len(history) == epoch
+    verify_history(history, best, stop_reason)
+    print(f"Stopped at epoch {epoch} ({stop_reason}). Best epoch {best.epoch}, validation AP {best.ap:.10f}.")
+    checkpoint = publish_best(model, best, val_loader, criterion)
+    print(f"Verified {CHECKPOINT_PATH.as_posix()} ({checkpoint.size:,} bytes, SHA-256 {checkpoint.sha256}). "
+          f"Max reload logit difference {checkpoint.reload_errors.max().item():.9g}.")
+    section = render_training_report(history, best, stop_reason, data, model_digest, manual_total, fitting,
+                                     validation, weight, optimizer, checkpoint)
+    return first_section + "\n" + section
+
+
+def render_training_report(history: list[EpochRecord], best: BestEpoch, stop_reason: str, data: TrainingInputs,
+                           model_digest: str, manual_total: int, fitting: InternalOrders, validation: InternalOrders,
+                           weight: torch.Tensor, optimizer: torch.optim.Adam, checkpoint: CheckpointEvidence) -> str:
+    """Format measured epoch history, selection, restoration and file integrity evidence."""
+    first, last = history[0], history[-1]
+    winner = history[best.epoch - 1]
+    group = optimizer.param_groups[0]
+    reductions = [row for row in history if row.reduced]
+    changes = ", ".join(f"epoch {r.epoch} ({r.lr_used:g} → {r.lr_next:g})" for r in reductions)
+    records = pd.DataFrame([vars(row) for row in history])
+    records.columns = ["Epoch", "Training BCE", "Validation BCE", "Validation AP", "LR used", "LR next",
+                       "LR reduced", "New best", "Best AP so far", "Epochs without improvement",
+                       "Optimizer updates", "Cumulative updates"]
+    records["Stopping event"] = [""] * (len(history) - 1) + [stop_reason]
+    comparisons = []
+    for name, errors in [("Restored vs best epoch", checkpoint.restoration_errors),
+                         ("Fresh reload vs best epoch", checkpoint.reload_errors),
+                         ("Fresh reload vs restored", checkpoint.restored_reload_errors)]:
+        comparisons.append((name, errors.numel(), errors.max().item(), errors.double().mean().item()))
+    differences = pd.DataFrame(comparisons, columns=["Raw logits compared", "Orders", "Max abs. error", "Mean abs. error"])
+    samples = pd.DataFrame({
+        "Validation order ID": validation.order_ids[:5],
+        "Best-epoch logit": best.logits[:5, 0].tolist(),
+        "Reloaded logit": checkpoint.reloaded.logits[:5, 0].tolist(),
+        "Absolute difference": checkpoint.reload_errors[:5, 0].tolist(),
+    })
+    early_stop = last.wait == EARLY_STOPPING_PATIENCE
+    return "\n".join([
+        "## Task 20 — Learning-rate scheduling, early stopping and model checkpoint", "",
+        "### Training configuration and reproducibility", "",
+        f"The run used `{TRAIN_PATH.as_posix()}` (SHA-256 `{data.training_digest}`) and the fitted "
+        f"Stage 2 preprocessing from `{MODEL_PATH.as_posix()}` (SHA-256 `{model_digest}`). "
+        f"Python {platform.python_version()} and PyTorch {torch.__version__} ran on {data.features.device}. "
+        f"Python, NumPy and PyTorch used seed {SEED}. A fresh He-initialized "
+        f"{data.features.shape[1]} → 64 → 32 → 1 network had {manual_total:,} trainable scalars by formula "
+        f"and {checkpoint.parameter_count:,} by PyTorch. Task 19's five-step loop supplied epoch 1 of this run.", "",
+        f"The fixed stratified split supplied {len(fitting.order_ids):,} fitting and {len(validation.order_ids):,} "
+        f"validation orders. Both losses used the fitting-only float32 positive weight {weight.item():.15f}. "
+        "Both loaders used batches of 256, retained the partial batch and used zero workers. The fitting "
+        "generator was seeded once and advanced between epochs. Validation order stayed fixed. "
+        f"Adam started at LR {first.lr_used:g}, with betas {group['betas']}, epsilon {group['eps']:g}, "
+        f"weight decay {group['weight_decay']:g} and AMSGrad {group['amsgrad']}.", "",
+        "### Learning-rate scheduler", "",
+        "ReduceLROnPlateau monitored unrounded full-validation average precision in max mode. A higher "
+        "AP is better. Settings were factor 0.5, patience 3, absolute improvement threshold 0, cooldown 0, "
+        "minimum LR 1e-6 and epsilon 1e-8. On the fourth consecutive miss, the scheduler can halve the rate "
+        "for the next epoch, subject to the floor and epsilon. LR used and LR next were read directly from "
+        "Adam before fitting and after the scheduler step.", "",
+        (f"Observed {len(reductions)} reductions at {changes}." if reductions else
+         "Observed zero reductions during the completed epochs."), "",
+        "### Early stopping and checkpoint selection", "",
+        f"Each strictly higher AP replaced the best snapshot and reset the stopping counter. Equal scores "
+        f"retained the earlier epoch. Each snapshot included independent CPU copies of all weights, "
+        f"BatchNorm buffers and aligned raw validation logits. Eight consecutive misses stop training. "
+        f"A rate reduction leaves this counter running. The cap is {MAX_EPOCHS} epochs. If both limits "
+        "coincide, the recorded reason is validation AP patience.", "",
+        "### Complete epoch history", "",
+        "Losses are sample-count-weighted mean BCE. AP uses all validation probabilities in a single ranking.", "",
+        records.to_markdown(index=False, floatfmt=".16g"), "",
+        "### Training summary", "",
+        f"Completed **{len(history)} epochs** and **{last.cumulative_updates:,} Adam updates**. "
+        f"Best epoch **{best.epoch}** had validation AP **{best.ap:.16g}**, training BCE {winner.train_loss:.10f} "
+        f"and validation BCE {winner.validation_loss:.10f}. Maximum validation AP selected the checkpoint. "
+        f"The final attempted epoch was {last.epoch}, with validation AP {last.ap:.16g}, validation BCE "
+        f"{last.validation_loss:.10f} and {last.wait} consecutive misses. Stopping reason: {stop_reason}. "
+        f"Early stopping triggered: {'yes' if early_stop else 'no'}. Initial LR was {first.lr_used:g} "
+        f"and final post-scheduler LR was {last.lr_next:g}. Validation no-skill AP was "
+        f"{checkpoint.restored.no_skill_ap:.10f}.", "",
+        "### Best-state restoration", "",
+        f"Strict restoration matched every captured parameter and buffer exactly. Restored validation BCE "
+        f"was {checkpoint.restored.loss:.10f} and AP was {checkpoint.restored.average_precision:.16g}. "
+        "Evaluation used the original sequential validation loader with gradients disabled. Restored AP "
+        "matched the selected epoch and reloaded AP matched restored AP with absolute tolerance 1e-12.", "",
+        "### Model artefact and reload verification", "",
+        f"`{CHECKPOINT_PATH.as_posix()}` contains only the restored network's state dictionary. "
+        f"Published size: **{checkpoint.size:,} bytes** ({checkpoint.size / 1_000_000:.6f} decimal MB). "
+        f"The strict 25,000,000-byte limit passed. SHA-256 of the published bytes: `{checkpoint.sha256}`.", "",
+        f"A fresh CPU CancellationMLP of the same architecture loaded the staged state with "
+        f"`map_location=\"cpu\", weights_only=True` and `strict=True`. Its {checkpoint.parameter_count:,} "
+        "trainable scalars and all persistent buffers matched the restored state exactly. Full-validation "
+        f"reload AP was {checkpoint.reloaded.average_precision:.16g}.", "",
+        differences.to_markdown(index=False, floatfmt=".12g"), "",
+        "First five orders in validation order", "", samples.to_markdown(index=False, floatfmt=".12g"), "",
+        "**PASS.** All raw logit comparisons used zero relative tolerance and absolute tolerance 1e-6. "
+        "The checked file was published after verification. Its SHA-256 identifies these serialized bytes.", "",
+        "**Load model files only from trusted sources.** Weights-only loading reduces deserialization risk. "
+        "Inference also requires the fitted Stage 2 preprocessing prefix and its restaurant lookup.", "",
+        "### Limitations and next steps", "",
+        f"The network was fitted on {len(fitting.order_ids):,} orders. Assignment-mandated Stage 2 "
+        f"preprocessing used all {len(data.order_ids):,} original training orders, including those later "
+        "reserved for internal validation. Using the same validation partition for scheduling and selection "
+        "can make the best observed AP optimistic. Data are synthetic and weighted BCE probabilities may "
+        "need calibration for live orders. Held-out performance remains unmeasured for the challenger. "
+        "Task 21 will compare the frozen neural checkpoint and Stage 2 classifier on the same original "
+        "held-out orders, using thresholds selected independently of those orders.", "",
+        "Task 20 checks passed. Task 21 remains pending.", "",
     ])
 
 
 def main() -> None:
-    """Verify the initialized model and loss, then run one training and validation demonstration."""
+    """Reproduce Tasks 17–20 and publish the internally validated neural checkpoint and report."""
     pipeline, names, model_digest = load_stage2_pipeline()
     data = prepare_training_inputs(pipeline, names)
     random.seed(SEED)
@@ -644,9 +852,9 @@ def main() -> None:
     report = render_report(data, pipeline, model_digest, counts, manual_total, torch_total, sample, logits)
     report += "\n" + verify_loss_and_optimizer(model, data.targets, torch_total)
     print(f"Tasks 17 and 18 passed. Parameter counts agree: manual {manual_total:,}, PyTorch {torch_total:,}.")
-    report += "\n" + run_demonstration(model, data, torch_total)
+    report += "\n" + train_and_publish(model, data, model_digest, manual_total, torch_total)
     REPORT_PATH.write_text(report, encoding="utf-8")
-    print(f"Task 19 checks passed. Wrote {REPORT_PATH.as_posix()}.")
+    print(f"Task 20 checks passed. Wrote {REPORT_PATH.as_posix()}.")
 
 
 if __name__ == "__main__":
