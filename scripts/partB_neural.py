@@ -1,5 +1,6 @@
-"""Verify neural challenger Tasks 17–20 from the repository root with python -m scripts.partB_neural."""
+"""Train the neural challenger or compare the frozen models with --compare-only."""
 
+import argparse
 import hashlib
 import math
 import platform
@@ -18,14 +19,15 @@ from torch import nn
 from torch.utils.data import DataLoader, RandomSampler, SequentialSampler, TensorDataset
 
 from scripts.partB_cancel import (
-    DEFAULT_LR, MODEL_PATH, TRAIN_PATH, TRAIN_SHA256, read_labels, verify_final_pipeline,
+    DEFAULT_LR, MODEL_PATH, TEST_PATH, TRAIN_PATH, TRAIN_SHA256, read_labels, verify_final_pipeline,
 )
+from src import neural_evaluation as comparison
 from src.features import CATEGORICAL, INPUTS, NUMERIC
 from src.neural import (
     CancellationMLP, TrainingEpoch, ValidationEpoch, evaluate_validation, make_adam,
     make_cancellation_loss, train_one_epoch,
 )
-from src.neural_checkpoint import CHECKPOINT_PATH, BestEpoch, CheckpointEvidence, capture_best, publish_best
+from src.neural_checkpoint import CHECKPOINT_PATH, BestEpoch, CheckpointEvidence, capture_best, publish_best, verify_state
 
 
 REPORT_PATH = Path("reports/partB_neural_challenger.md")
@@ -837,8 +839,77 @@ def render_training_report(history: list[EpochRecord], best: BestEpoch, stop_rea
     ])
 
 
+def compare_only() -> None:
+    """Freeze the validation-selected cutoff before opening the held-out split, then publish numerical evidence."""
+    previous = REPORT_PATH.read_text(encoding="utf-8")
+    hashes = comparison.artifact_hashes()
+    pipeline, names, model_digest = load_stage2_pipeline()
+    assert model_digest == hashes[MODEL_PATH] and MODEL_PATH.stat().st_size == 3489
+    data = prepare_training_inputs(pipeline, names)
+    logistic_cutoff = comparison.classical_threshold(data.training_digest, len(data.order_ids))
+    record = comparison.recorded_checkpoint(previous, hashes, data.training_digest)
+    torch.manual_seed(SEED)
+    model, frozen_state = comparison.load_frozen_network(len(names), hashes[CHECKPOINT_PATH])
+
+    fitting, validation = split_training_orders(data)
+    _, val_loader = make_loaders(fitting, validation)
+    criterion = make_cancellation_loss(fitting.targets)
+    validated = evaluate_validation(model, val_loader, criterion)
+    verify_state(model.state_dict(), frozen_state)
+    assert torch.equal(validated.targets, validation.targets)
+    val_scores = comparison.validation_scores(validated, validation.order_ids, record)
+    val_labels = pd.Series(validation.targets[:, 0].numpy().astype(int), index=validation.order_ids)
+    selection = comparison.select_validation_threshold(val_labels, val_scores)
+    neural_cutoff = selection.threshold
+    print(f"Frozen neural validation threshold {neural_cutoff:.2f}. Scoring both models on the original test split.")
+
+    test_digest = comparison.fingerprint(TEST_PATH)
+    labels = read_labels(TEST_PATH)
+    assert labels.value_counts().to_dict() == {0: 2235, 1: 157} and len(labels) == 2392
+    assert data.order_ids.intersection(labels.index).empty, "Training and test order IDs overlap."
+    checkout = pd.read_csv(TEST_PATH, usecols=["order_id", *INPUTS], index_col="order_id",
+                           skip_blank_lines=False).loc[:, INPUTS]
+    pd.testing.assert_index_equal(checkout.index, labels.index, exact=True)
+    classes = pipeline.named_steps["model"].classes_
+    probabilities = pipeline.predict_proba(checkout)
+    assert probabilities.shape == (len(checkout), 2) and np.isfinite(probabilities).all()
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1, rtol=0, atol=1e-12)
+    logistic_scores = pd.DataFrame(probabilities, index=checkout.index, columns=classes)[1]
+    matrix = dense_float32(pipeline[:-1].transform(checkout))
+    assert matrix.shape == (len(labels), len(names))
+    neural_scores = comparison.heldout_neural_scores(model, torch.from_numpy(matrix), checkout.index)
+    verify_state(model.state_dict(), frozen_state)
+
+    classical, logistic_checks = comparison.heldout_metrics(labels, logistic_scores, logistic_cutoff)
+    neural, neural_checks = comparison.heldout_metrics(labels, neural_scores, neural_cutoff)
+    # Historical checks are references only. Every report cell comes from the current score vectors.
+    assert [classical[k] for k in ("TN", "FP", "FN", "TP", "Flagged", "Total cost INR")] == [
+        2003, 232, 76, 81, 313, 12600,
+    ], "Frozen logistic operating point differs from Tasks 14 and 16."
+    np.testing.assert_allclose(classical["Test AP"], 0.33446011, rtol=0, atol=0.5e-8)
+    classical.update({"Model": "Default Logistic Regression", "Fitting orders": len(data.order_ids),
+                      "Selection source": "Five-fold training OOF"})
+    neural.update({"Model": "Neural challenger", "Fitting orders": len(fitting.order_ids),
+                   "Selection source": "Internal neural validation"})
+    checks = pd.concat([logistic_checks.assign(Model=classical["Model"]), neural_checks.assign(Model=neural["Model"])])
+    assert comparison.artifact_hashes() == hashes, "Comparison changed a frozen artefact."
+    report = comparison.render_comparison(previous, hashes, data.training_digest, test_digest, record,
+                                          validated, selection, labels, classical, neural, checks)
+    comparison.write_report(REPORT_PATH, previous, report)
+    for row in (classical, neural):
+        print(f"{row['Model']}: AP {row['Test AP']:.8f}, recall {row['Recall']:.6f}, "
+              f"precision {row['Precision']:.6f}, INR {row['INR per 1,000']:,.2f} per 1,000.")
+    print(report.rstrip().splitlines()[-1])
+
+
 def main() -> None:
-    """Reproduce Tasks 17–20 and publish the internally validated neural checkpoint and report."""
+    """Dispatch comparison before entering any initialization diagnostics or training routines."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-only", action="store_true", help="Score the verified saved models without training.")
+    if parser.parse_args().compare_only:
+        compare_only()
+        return
+    previous = REPORT_PATH.read_text(encoding="utf-8") if REPORT_PATH.exists() else ""
     pipeline, names, model_digest = load_stage2_pipeline()
     data = prepare_training_inputs(pipeline, names)
     random.seed(SEED)
@@ -853,7 +924,7 @@ def main() -> None:
     report += "\n" + verify_loss_and_optimizer(model, data.targets, torch_total)
     print(f"Tasks 17 and 18 passed. Parameter counts agree: manual {manual_total:,}, PyTorch {torch_total:,}.")
     report += "\n" + train_and_publish(model, data, model_digest, manual_total, torch_total)
-    REPORT_PATH.write_text(report, encoding="utf-8")
+    comparison.write_report(REPORT_PATH, previous, comparison.pending_after_training(report, previous))
     print(f"Task 20 checks passed. Wrote {REPORT_PATH.as_posix()}.")
 
 

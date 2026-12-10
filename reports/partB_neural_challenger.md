@@ -312,4 +312,182 @@ First five orders in validation order
 
 The network was fitted on 7,654 orders. Assignment-mandated Stage 2 preprocessing used all 9,568 original training orders, including those later reserved for internal validation. Using the same validation partition for scheduling and selection can make the best observed AP optimistic. Data are synthetic and weighted BCE probabilities may need calibration for live orders. Held-out performance remains unmeasured for the challenger. Task 21 will compare the frozen neural checkpoint and Stage 2 classifier on the same original held-out orders, using thresholds selected independently of those orders.
 
-Task 20 checks passed. Task 21 remains pending.
+Task 20 checks passed.
+
+## Task 21 — Classical ML versus neural-network challenger
+
+<!-- comparison-evidence: 74b02e239a1bcec1a138668a963d76a0af9ce4ff5f4d6d3c3f1256daf82eb7aa -->
+
+### Evaluation protocol and artefact provenance
+
+The original unimputed split contained 9,568 training orders (SHA-256 `6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411`) and 2,392 held-out orders (SHA-256 `7efa4fba692c32f4277c14718c4eb686a9bb0ebaa07d390e413f9f4f007cdaed`). The sets had unique, disjoint order IDs. Both frozen models scored the same test rows in file order.
+
+| Frozen artefact | Bytes | SHA-256 before and after scoring |
+| --- | ---: | --- |
+| `models/cancel_pipeline.joblib` | 3,489 | `0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0` |
+| `models/cancel_threshold.json` | 640 | `4fe17d5dddfa03a3279afe2fdf875ee2161bac5dd3aa13a59c23d56bd9cec313` |
+| `models/cancel_mlp.pt` | 23,797 | `a3062c4460a3f2ec9520b35b0655d151b53f8f49a330e3d12d289bf7361bc6a3` |
+
+The neural checkpoint restored epoch 10 of the 30 → 64 → 32 → 1 network with 4,289 trainable parameters. Logistic regression scored raw checkout fields through its saved pipeline. The neural network used the same fitted features in the same order, including stored restaurant frequencies, and applied sigmoid once to each raw logit. The logistic cutoff came directly from the saved contract selected on stratified five-fold training predictions with seed 42.
+
+### Validation-only neural threshold
+
+The seed-42 stratified split supplied 7,654 neural fitting orders and 1,914 internal validation orders. The sequential validation pass reproduced AP 0.281401549014 and fitting-weighted BCE 1.049496435945. AP agreement used absolute tolerance 1e-8 and BCE used 1e-6 to allow floating-point and report rounding. The first five validation order IDs matched exactly and their logits agreed within 1e-6.
+
+The inclusive grid produced 91 operating points. Each missed cancellation cost INR 120 and each unnecessary confirmation call cost INR 15. Minimum integer cost was INR 10,905, or INR 5,697.49 per 1,000. All minimizing thresholds were 0.63. The highest, **0.63**, was frozen before opening the held-out file. A score equal to a model's cutoff is flagged. Cost per 1,000 equals the integer cost divided by the partition's order count and multiplied by 1,000.
+
+|   Threshold |   TN |   FP |   FN |   TP |   Flagged |   Precision |   Recall |       F1 |   Total cost INR |   INR per 1,000 |
+|------------:|-----:|-----:|-----:|-----:|----------:|------------:|---------:|---------:|-----------------:|----------------:|
+|        0.05 |   49 | 1740 |    1 |  124 |      1864 |    0.066524 | 0.992000 | 0.124686 |            26220 |        13699.06 |
+|        0.06 |   72 | 1717 |    1 |  124 |      1841 |    0.067355 | 0.992000 | 0.126144 |            25875 |        13518.81 |
+|        0.07 |   97 | 1692 |    1 |  124 |      1816 |    0.068282 | 0.992000 | 0.127769 |            25500 |        13322.88 |
+|        0.08 |  119 | 1670 |    1 |  124 |      1794 |    0.069119 | 0.992000 | 0.129234 |            25170 |        13150.47 |
+|        0.09 |  154 | 1635 |    2 |  123 |      1758 |    0.069966 | 0.984000 | 0.130643 |            24765 |        12938.87 |
+|        0.10 |  176 | 1613 |    2 |  123 |      1736 |    0.070853 | 0.984000 | 0.132187 |            24435 |        12766.46 |
+|        0.11 |  207 | 1582 |    2 |  123 |      1705 |    0.072141 | 0.984000 | 0.134426 |            23970 |        12523.51 |
+|        0.12 |  240 | 1549 |    4 |  121 |      1670 |    0.072455 | 0.968000 | 0.134819 |            23715 |        12390.28 |
+|        0.13 |  273 | 1516 |    4 |  121 |      1637 |    0.073916 | 0.968000 | 0.137344 |            23220 |        12131.66 |
+|        0.14 |  301 | 1488 |    4 |  121 |      1609 |    0.075202 | 0.968000 | 0.139562 |            22800 |        11912.23 |
+|        0.15 |  335 | 1454 |    4 |  121 |      1575 |    0.076825 | 0.968000 | 0.142353 |            22290 |        11645.77 |
+|        0.16 |  373 | 1416 |    4 |  121 |      1537 |    0.078725 | 0.968000 | 0.145608 |            21720 |        11347.96 |
+|        0.17 |  417 | 1372 |    4 |  121 |      1493 |    0.081045 | 0.968000 | 0.149567 |            21060 |        11003.13 |
+|        0.18 |  453 | 1336 |    4 |  121 |      1457 |    0.083047 | 0.968000 | 0.152971 |            20520 |        10721.00 |
+|        0.19 |  490 | 1299 |    6 |  119 |      1418 |    0.083921 | 0.952000 | 0.154245 |            20205 |        10556.43 |
+|        0.20 |  515 | 1274 |    6 |  119 |      1393 |    0.085427 | 0.952000 | 0.156785 |            19830 |        10360.50 |
+|        0.21 |  541 | 1248 |    7 |  118 |      1366 |    0.086384 | 0.944000 | 0.158283 |            19560 |        10219.44 |
+|        0.22 |  572 | 1217 |    7 |  118 |      1335 |    0.088390 | 0.944000 | 0.161644 |            19095 |         9976.49 |
+|        0.23 |  617 | 1172 |    8 |  117 |      1289 |    0.090768 | 0.936000 | 0.165488 |            18540 |         9686.52 |
+|        0.24 |  659 | 1130 |    9 |  116 |      1246 |    0.093098 | 0.928000 | 0.169220 |            18030 |         9420.06 |
+|        0.25 |  696 | 1093 |   10 |  115 |      1208 |    0.095199 | 0.920000 | 0.172543 |            17595 |         9192.79 |
+|        0.26 |  728 | 1061 |   11 |  114 |      1175 |    0.097021 | 0.912000 | 0.175385 |            17235 |         9004.70 |
+|        0.27 |  759 | 1030 |   12 |  113 |      1143 |    0.098863 | 0.904000 | 0.178233 |            16890 |         8824.45 |
+|        0.28 |  791 |  998 |   13 |  112 |      1110 |    0.100901 | 0.896000 | 0.181377 |            16530 |         8636.36 |
+|        0.29 |  823 |  966 |   15 |  110 |      1076 |    0.102230 | 0.880000 | 0.183181 |            16290 |         8510.97 |
+|        0.30 |  848 |  941 |   17 |  108 |      1049 |    0.102955 | 0.864000 | 0.183986 |            16155 |         8440.44 |
+|        0.31 |  878 |  911 |   17 |  108 |      1019 |    0.105986 | 0.864000 | 0.188811 |            15705 |         8205.33 |
+|        0.32 |  903 |  886 |   18 |  107 |       993 |    0.107754 | 0.856000 | 0.191413 |            15450 |         8072.10 |
+|        0.33 |  928 |  861 |   18 |  107 |       968 |    0.110537 | 0.856000 | 0.195791 |            15075 |         7876.18 |
+|        0.34 |  958 |  831 |   19 |  106 |       937 |    0.113127 | 0.848000 | 0.199623 |            14745 |         7703.76 |
+|        0.35 |  984 |  805 |   20 |  105 |       910 |    0.115385 | 0.840000 | 0.202899 |            14475 |         7562.70 |
+|        0.36 | 1006 |  783 |   20 |  105 |       888 |    0.118243 | 0.840000 | 0.207305 |            14145 |         7390.28 |
+|        0.37 | 1037 |  752 |   21 |  104 |       856 |    0.121495 | 0.832000 | 0.212029 |            13800 |         7210.03 |
+|        0.38 | 1057 |  732 |   21 |  104 |       836 |    0.124402 | 0.832000 | 0.216441 |            13500 |         7053.29 |
+|        0.39 | 1084 |  705 |   22 |  103 |       808 |    0.127475 | 0.824000 | 0.220793 |            13215 |         6904.39 |
+|        0.40 | 1116 |  673 |   24 |  101 |       774 |    0.130491 | 0.808000 | 0.224694 |            12975 |         6779.00 |
+|        0.41 | 1136 |  653 |   27 |   98 |       751 |    0.130493 | 0.784000 | 0.223744 |            13035 |         6810.34 |
+|        0.42 | 1161 |  628 |   28 |   97 |       725 |    0.133793 | 0.776000 | 0.228235 |            12780 |         6677.12 |
+|        0.43 | 1186 |  603 |   28 |   97 |       700 |    0.138571 | 0.776000 | 0.235152 |            12405 |         6481.19 |
+|        0.44 | 1214 |  575 |   28 |   97 |       672 |    0.144345 | 0.776000 | 0.243413 |            11985 |         6261.76 |
+|        0.45 | 1238 |  551 |   34 |   91 |       642 |    0.141745 | 0.728000 | 0.237288 |            12345 |         6449.84 |
+|        0.46 | 1260 |  529 |   35 |   90 |       619 |    0.145396 | 0.720000 | 0.241935 |            12135 |         6340.13 |
+|        0.47 | 1268 |  521 |   35 |   90 |       611 |    0.147300 | 0.720000 | 0.244565 |            12015 |         6277.43 |
+|        0.48 | 1290 |  499 |   37 |   88 |       587 |    0.149915 | 0.704000 | 0.247191 |            11925 |         6230.41 |
+|        0.49 | 1305 |  484 |   39 |   86 |       570 |    0.150877 | 0.688000 | 0.247482 |            11940 |         6238.24 |
+|        0.50 | 1319 |  470 |   42 |   83 |       553 |    0.150090 | 0.664000 | 0.244838 |            12090 |         6316.61 |
+|        0.51 | 1330 |  459 |   43 |   82 |       541 |    0.151571 | 0.656000 | 0.246246 |            12045 |         6293.10 |
+|        0.52 | 1353 |  436 |   46 |   79 |       515 |    0.153398 | 0.632000 | 0.246875 |            12060 |         6300.94 |
+|        0.53 | 1375 |  414 |   48 |   77 |       491 |    0.156823 | 0.616000 | 0.250000 |            11970 |         6253.92 |
+|        0.54 | 1393 |  396 |   48 |   77 |       473 |    0.162791 | 0.616000 | 0.257525 |            11700 |         6112.85 |
+|        0.55 | 1413 |  376 |   51 |   74 |       450 |    0.164444 | 0.592000 | 0.257391 |            11760 |         6144.20 |
+|        0.56 | 1433 |  356 |   53 |   72 |       428 |    0.168224 | 0.576000 | 0.260398 |            11700 |         6112.85 |
+|        0.57 | 1450 |  339 |   54 |   71 |       410 |    0.173171 | 0.568000 | 0.265421 |            11565 |         6042.32 |
+|        0.58 | 1469 |  320 |   55 |   70 |       390 |    0.179487 | 0.560000 | 0.271845 |            11400 |         5956.11 |
+|        0.59 | 1487 |  302 |   55 |   70 |       372 |    0.188172 | 0.560000 | 0.281690 |            11130 |         5815.05 |
+|        0.60 | 1501 |  288 |   57 |   68 |       356 |    0.191011 | 0.544000 | 0.282744 |            11160 |         5830.72 |
+|        0.61 | 1522 |  267 |   59 |   66 |       333 |    0.198198 | 0.528000 | 0.288210 |            11085 |         5791.54 |
+|        0.62 | 1540 |  249 |   61 |   64 |       313 |    0.204473 | 0.512000 | 0.292237 |            11055 |         5775.86 |
+|        0.63 | 1558 |  231 |   62 |   63 |       294 |    0.214286 | 0.504000 | 0.300716 |            10905 |         5697.49 |
+|        0.64 | 1571 |  218 |   64 |   61 |       279 |    0.218638 | 0.488000 | 0.301980 |            10950 |         5721.00 |
+|        0.65 | 1582 |  207 |   67 |   58 |       265 |    0.218868 | 0.464000 | 0.297436 |            11145 |         5822.88 |
+|        0.66 | 1597 |  192 |   71 |   54 |       246 |    0.219512 | 0.432000 | 0.291105 |            11400 |         5956.11 |
+|        0.67 | 1610 |  179 |   72 |   53 |       232 |    0.228448 | 0.424000 | 0.296919 |            11325 |         5916.93 |
+|        0.68 | 1623 |  166 |   73 |   52 |       218 |    0.238532 | 0.416000 | 0.303207 |            11250 |         5877.74 |
+|        0.69 | 1636 |  153 |   74 |   51 |       204 |    0.250000 | 0.408000 | 0.310030 |            11175 |         5838.56 |
+|        0.70 | 1646 |  143 |   76 |   49 |       192 |    0.255208 | 0.392000 | 0.309148 |            11265 |         5885.58 |
+|        0.71 | 1648 |  141 |   78 |   47 |       188 |    0.250000 | 0.376000 | 0.300319 |            11475 |         5995.30 |
+|        0.72 | 1661 |  128 |   79 |   46 |       174 |    0.264368 | 0.368000 | 0.307692 |            11400 |         5956.11 |
+|        0.73 | 1674 |  115 |   80 |   45 |       160 |    0.281250 | 0.360000 | 0.315789 |            11325 |         5916.93 |
+|        0.74 | 1690 |   99 |   81 |   44 |       143 |    0.307692 | 0.352000 | 0.328358 |            11205 |         5854.23 |
+|        0.75 | 1698 |   91 |   84 |   41 |       132 |    0.310606 | 0.328000 | 0.319066 |            11445 |         5979.62 |
+|        0.76 | 1705 |   84 |   86 |   39 |       123 |    0.317073 | 0.312000 | 0.314516 |            11580 |         6050.16 |
+|        0.77 | 1715 |   74 |   87 |   38 |       112 |    0.339286 | 0.304000 | 0.320675 |            11550 |         6034.48 |
+|        0.78 | 1726 |   63 |   89 |   36 |        99 |    0.363636 | 0.288000 | 0.321429 |            11625 |         6073.67 |
+|        0.79 | 1731 |   58 |   92 |   33 |        91 |    0.362637 | 0.264000 | 0.305556 |            11910 |         6222.57 |
+|        0.80 | 1736 |   53 |   93 |   32 |        85 |    0.376471 | 0.256000 | 0.304762 |            11955 |         6246.08 |
+|        0.81 | 1743 |   46 |   96 |   29 |        75 |    0.386667 | 0.232000 | 0.290000 |            12210 |         6379.31 |
+|        0.82 | 1752 |   37 |   96 |   29 |        66 |    0.439394 | 0.232000 | 0.303665 |            12075 |         6308.78 |
+|        0.83 | 1757 |   32 |   98 |   27 |        59 |    0.457627 | 0.216000 | 0.293478 |            12240 |         6394.98 |
+|        0.84 | 1760 |   29 |  101 |   24 |        53 |    0.452830 | 0.192000 | 0.269663 |            12555 |         6559.56 |
+|        0.85 | 1763 |   26 |  103 |   22 |        48 |    0.458333 | 0.176000 | 0.254335 |            12750 |         6661.44 |
+|        0.86 | 1769 |   20 |  103 |   22 |        42 |    0.523810 | 0.176000 | 0.263473 |            12660 |         6614.42 |
+|        0.87 | 1773 |   16 |  105 |   20 |        36 |    0.555556 | 0.160000 | 0.248447 |            12840 |         6708.46 |
+|        0.88 | 1777 |   12 |  108 |   17 |        29 |    0.586207 | 0.136000 | 0.220779 |            13140 |         6865.20 |
+|        0.89 | 1779 |   10 |  111 |   14 |        24 |    0.583333 | 0.112000 | 0.187919 |            13470 |         7037.62 |
+|        0.90 | 1781 |    8 |  117 |    8 |        16 |    0.500000 | 0.064000 | 0.113475 |            14160 |         7398.12 |
+|        0.91 | 1782 |    7 |  117 |    8 |        15 |    0.533333 | 0.064000 | 0.114286 |            14145 |         7390.28 |
+|        0.92 | 1782 |    7 |  119 |    6 |        13 |    0.461538 | 0.048000 | 0.086957 |            14385 |         7515.67 |
+|        0.93 | 1783 |    6 |  121 |    4 |        10 |    0.400000 | 0.032000 | 0.059259 |            14610 |         7633.23 |
+|        0.94 | 1787 |    2 |  121 |    4 |         6 |    0.666667 | 0.032000 | 0.061069 |            14550 |         7601.88 |
+|        0.95 | 1788 |    1 |  122 |    3 |         4 |    0.750000 | 0.024000 | 0.046512 |            14655 |         7656.74 |
+
+### Held-out comparison
+
+There were 157 cancellations and 2,235 negatives. The no-skill AP reference was 0.0656354515. AP measures the ranking of class-1 probabilities. Recall, precision, F1, confusion counts and cost use each model's frozen threshold.
+
+| Model                       |   Fitting orders |   Threshold | Selection source           |      Test AP |       Recall |    Precision |           F1 |   TN |   FP |   FN |   TP |   Flagged |   Total cost INR |   INR per 1,000 |
+|:----------------------------|-----------------:|------------:|:---------------------------|-------------:|-------------:|-------------:|-------------:|-----:|-----:|-----:|-----:|----------:|-----------------:|----------------:|
+| Default Logistic Regression |             9568 |        0.13 | Five-fold training OOF     | 0.3344601125 | 0.5159235669 | 0.2587859425 | 0.3446808511 | 2003 |  232 |   76 |   81 |       313 |            12600 |     5267.558528 |
+| Neural challenger           |             7654 |        0.63 | Internal neural validation | 0.2981852542 | 0.5031847134 | 0.2020460358 | 0.2883211679 | 1923 |  312 |   78 |   79 |       391 |            14040 |     5869.565217 |
+
+Confusion columns use actual and predicted labels in [0, 1] order. The logistic confusion cells and integer cost matched Tasks 14 and 16 exactly. Logistic AP matched its eight-decimal checkpoint within half a displayed unit. Both confusion-based costs matched the sum of individual error costs.
+
+| Metric    |         Manual |        Library |   Absolute difference | Model                       |
+|:----------|---------------:|---------------:|----------------------:|:----------------------------|
+| Precision | 0.258785942492 | 0.258785942492 |                     0 | Default Logistic Regression |
+| Recall    | 0.515923566879 | 0.515923566879 |                     0 | Default Logistic Regression |
+| F1        | 0.344680851064 | 0.344680851064 |                     0 | Default Logistic Regression |
+| Precision | 0.202046035806 | 0.202046035806 |                     0 | Neural challenger           |
+| Recall    | 0.503184713376 | 0.503184713376 |                     0 | Neural challenger           |
+| F1        | 0.288321167883 | 0.288321167883 |                     0 | Neural challenger           |
+
+### Business and predictive trade-offs
+
+Each difference subtracts the logistic result from the neural result. A positive cost difference means higher neural cost. Relative change uses logistic cost as its denominator.
+
+| Metric                        |   Neural minus logistic |
+|:------------------------------|------------------------:|
+| Average precision             |          -0.03627485827 |
+| Recall (percentage points)    |          -1.27388535    |
+| Precision (percentage points) |          -5.673990669   |
+| Missed cancellations          |           2             |
+| Unnecessary calls             |          80             |
+| Total flagged                 |          78             |
+| Total cost (INR)              |        1440             |
+| Cost per 1,000 (INR)          |         602.006689      |
+| Relative cost change (%)      |          11.42857143    |
+
+Default Logistic Regression has higher AP. Default Logistic Regression has more detected cancellations. Default Logistic Regression has lower simulated cost.
+
+False negatives are missed cancellations. False positives are unnecessary confirmation calls. Flagged orders give the total confirmation workload. The assigned INR penalties cover prediction errors. Infrastructure, maintenance, staffing expenses and inference latency remain unmeasured.
+
+Logistic regression adds inspectable feature contributions on the log-odds scale. Its coefficients describe associations. The nonlinear hidden layers make direct feature-level interpretation more difficult. Task 15 SHAP values explain the separate XGBoost booster. Both models need the restaurant lookup and scikit-learn preprocessing. Neural inference also requires PyTorch and the saved weights. Part E's cancellation endpoint retains the Stage 2 pipeline and JSON threshold contract.
+
+### Student recommendation
+
+I recommend serving Default Logistic Regression with the cost-optimized threshold of 0.13. On the held-out test set, it achieved a higher PR-AUC (0.3345 versus 0.2982), precision (25.88% versus 20.20%), and recall (51.59% versus 50.32%) than the neural network.
+
+Logistic Regression is also easier to interpret because its coefficients provide inspectable feature-level associations, whereas the neural network relies on nonlinear hidden layers.
+
+From a business perspective, Logistic Regression achieved a lower simulated cost of INR 5,267.56 per 1,000 orders compared with INR 5,869.57 for the neural network, representing a 10.26% cost reduction. It also generated 80 fewer false alerts and missed two fewer cancellations.
+
+Considering predictive performance, interpretability, and operating cost, Logistic Regression is the preferred deployment model for this dataset. However, real-world validation is necessary before production deployment.
+
+*AI-use disclosure. This recommendation was drafted with AI assistance and reviewed by the student.*
+
+<!-- recommendation reviewed -->
+
+### Limitations
+
+The data are synthetic. The neural model used fewer fitting orders, and weighted BCE scores may need probability calibration. The assignment requires shared Stage 2 preprocessing fitted on the entire training partition, including internal validation rows. Using that validation set for both epoch selection and threshold selection can make its cost estimate optimistic. One held-out split cannot establish general superiority. Scoring assumes rider workload is available at checkout and uses historical restaurant average preparation time. Actual operating costs may differ.
+
+Task 21 numerical verification and recommendation review are complete. Part B Stage 3 is complete and locally verified.

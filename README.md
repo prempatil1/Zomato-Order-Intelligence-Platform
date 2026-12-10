@@ -140,6 +140,19 @@ The runner compares five classifiers on shared training folds, selects a busines
 
 Tasks 9–16 are locally verified. Reloading `models/cancel_pipeline.joblib` reproduced the original probabilities and business flags for all 2,392 held-out orders. The business flag uses the inclusive cutoff in the [threshold contract](models/cancel_threshold.json). The [cancellation-risk report](reports/partB_cancel_risk.md) records the evidence.
 
+## Part B Stage 3 — Neural cancellation challenger
+
+Run these commands in order from the repository root in the activated environment to reproduce Stage 3.
+
+```powershell
+python -m scripts.partB_neural
+python -m scripts.partB_neural --compare-only
+```
+
+The first command trains the CPU network, selects its best epoch on internal validation, and verifies the saved checkpoint. The second command can run on its own with the original Part A split, restaurant lookup, trusted Stage 2 pipeline and threshold JSON, and the matching Task 20 checkpoint (`models/cancel_mlp.pt`) and report. It freezes the neural cutoff on internal validation before scoring the two models on the held-out orders.
+
+Tasks 17–21 have passed local runtime and source review. On the same held-out orders, Default Logistic Regression had higher average precision, precision and recall, and lower simulated business cost than the PyTorch MLP. The reviewed AI-assisted recommendation selects Default Logistic Regression at 0.13 for serving. The MLP is the experimental challenger. The existing Stage 2 loader checks the exact trusted pipeline bytes, and the training-file check uses the original file bytes. A locally reproduced neural checkpoint is checked against the fingerprint and validation measurements recorded by its own Task 20 run. See the [neural challenger report](reports/partB_neural_challenger.md).
+
 ## Status
 
-**Part A and Part B Stages 1–2 (ETA Regression and Cancellation Risk) are complete and locally verified.** Part B Stage 3 and Parts C–E remain under development.
+**Part A and Part B (all three stages) are complete and locally verified.** Parts C–E remain under development.
