@@ -177,6 +177,17 @@ python -m scripts.partD_build_index
 
 The build verifies the stored policies, runs a refund-category query and publishes Task 2 in the existing [support assistant report](reports/partD_support_assistant.md). The local `chroma_store/` directory can be rebuilt and is Git-ignored. Task 2 runtime, persistence, rebuild idempotency and report preservation checks passed.
 
+### Evaluating policy retrieval
+
+Build the Task 2 index first with `python -m scripts.partD_build_index` if it is missing or stale. On a fresh machine, acquire the public reranker once with `hf download cross-encoder/ms-marco-MiniLM-L6-v2`. The evaluation runs on CPU using the cached models and existing index. It compares dense cosine retrieval, BM25, reciprocal rank fusion and cross-encoder reranking of the hybrid top ten.
+
+```powershell
+python -m scripts.partD_evaluate_retrieval --check-only
+python -m scripts.partD_evaluate_retrieval
+```
+
+The first command checks synthetic rankings, metrics and report preservation without loading the models. Task 3 runtime verification and technical review passed. Cross-encoder reranking was selected with a Hit Rate@3 of 87.50% and MRR of 0.861979. Failure analyses are documented in the support assistant report.
+
 ## Status
 
 **Parts A, B and C are complete and locally verified.** Parts D and E remain under development.

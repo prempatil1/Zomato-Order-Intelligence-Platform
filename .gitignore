@@ -22,6 +22,10 @@ __pycache__/
 
 # Local application runtime data
 chroma_store/
+.cache/huggingface/
+.huggingface/
+huggingface_cache/
+*.safetensors
 logs/predictions.jsonl
 
 # Jupyter notebooks and generated checkpoints
