@@ -163,6 +163,10 @@ python -m scripts.partC_customer_intelligence
 
 The runner reproduces segmentation, PCA and abnormal-basket evaluation, then evaluates held-out ratings and refits on all ratings. The verified item-based RMSE was 1.00545019 against a global baseline of 1.17510476. All three ordered top-five lists matched the assignment. User 3's three ratings average 8/3. The assignment describes 4.0 as the user's mean, but 4.0 is the predicted rating for each recommendation, supplied by its single positive neighbour. See the [customer intelligence report](reports/partC_customer_intelligence.md).
 
+## Part D — Ticket triage
+
+Task 1 was run on Windows with the locally cached `Qwen/Qwen2.5-0.5B-Instruct` model in float32 on CPU, using Python 3.12.10, PyTorch 2.15.0+cpu and Transformers 5.27.0. From the repository root in the activated environment, run `python -m scripts.partD_triage` to evaluate both prompts on the same 100 tickets. The student interpretation and final technical approval are pending.
+
 ## Status
 
 **Parts A, B and C are complete and locally verified.** Parts D and E remain under development.
