@@ -188,6 +188,19 @@ python -m scripts.partD_evaluate_retrieval
 
 The first command checks synthetic rankings, metrics and report preservation without loading the models. Task 3 runtime verification and technical review passed. Cross-encoder reranking was selected with a Hit Rate@3 of 87.50% and MRR of 0.861979. Failure analyses are documented in the support assistant report.
 
+### Grounded policy answers
+
+Task 4 requires the verified Task 2 Chroma index and all three cached CPU models listed above. From the repository root in the activated environment, run:
+
+```powershell
+python -m scripts.partD_rag --check-only
+python -m scripts.partD_rag
+```
+
+The first command uses model-free fixtures. The second calibrates six thresholds on the 16 golden and eight fixed out-of-scope questions, records actual answers, and publishes the measured configuration in `models/rag_threshold.json` alongside Task 4 evidence in the support report. The configuration is required by `app.rag.answer(question)`.
+
+Below the selected dense cosine threshold the assistant returns exactly `I don't have information about that. Please contact support.` without generation. Equality passes. For passing questions it fuses the dense and BM25 candidates, applies the Task 3 cross-encoder winner, and passes the top three indexed policies to cached Qwen. Task 4 runtime verification and technical review passed. The selected dense cosine threshold is 0.25, achieving 20/24 correct gate decisions (83.33%), with 16/16 golden questions allowed and 4/8 out-of-scope questions refused. This rate measures gate decisions rather than answer accuracy. Measured generation limitations and the threshold interpretation are documented in the support assistant report.
+
 ## Status
 
 **Parts A, B and C are complete and locally verified.** Parts D and E remain under development.

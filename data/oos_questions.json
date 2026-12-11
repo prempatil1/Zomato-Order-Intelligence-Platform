@@ -1,0 +1,10 @@
+[
+  {"id": "OOS-01", "question": "Can I schedule my food delivery for tomorrow morning?", "domain": "near"},
+  {"id": "OOS-02", "question": "What is the maximum number of dishes I can add to one order?", "domain": "near"},
+  {"id": "OOS-03", "question": "Can I change my delivery address after placing an order?", "domain": "near"},
+  {"id": "OOS-04", "question": "How much does a monthly Gold membership subscription cost?", "domain": "near"},
+  {"id": "OOS-05", "question": "Why does the Moon have different phases?", "domain": "far"},
+  {"id": "OOS-06", "question": "How many sides does a regular hexagon have?", "domain": "far"},
+  {"id": "OOS-07", "question": "How do plants produce oxygen during photosynthesis?", "domain": "far"},
+  {"id": "OOS-08", "question": "What is the difference between RAM and ROM?", "domain": "far"}
+]

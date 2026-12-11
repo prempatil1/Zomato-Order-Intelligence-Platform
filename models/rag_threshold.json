@@ -1,0 +1,30 @@
+{
+  "selected_threshold": 0.25,
+  "retrieval_method": "cross-encoder",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "selection_criterion": "Maximize golden allowed + OOS refused; break ties by lower threshold.",
+  "golden_count": 16,
+  "oos_count": 8,
+  "combined_rate": 0.8333333333333334,
+  "combined_counts_in_threshold_order": [
+    20,
+    20,
+    18,
+    17,
+    18,
+    14
+  ],
+  "thresholds": [
+    0.25,
+    0.3,
+    0.35,
+    0.4,
+    0.45,
+    0.5
+  ],
+  "input_sha256": {
+    "data/help_center.json": "a51310f0a134d80ae31ec8aef90a39492916172df393fa569a9be20f100fa5f9",
+    "data/golden_set.json": "f86b182187164d06132b1608b3c4c51ce30d75eaf6eb01f75816374d40d457e2",
+    "data/oos_questions.json": "f2a515a8e180f7b8cfc26944d2cefb8299a2efe55a617f5b8b37744875dd7b30"
+  }
+}
