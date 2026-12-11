@@ -280,3 +280,33 @@ Adding six worked examples improved the ticket classification accuracy from 67% 
 {"method": "few_shot", "ticket_id": 84, "text": "biryani tasted bad and smelled off this is the third time", "true": "food_quality", "prediction": "food_quality", "raw": "{\"category\":\"food_quality\"}"}
 ```
 
+## Task 2 — Retrieval index
+
+Execution used cached `sentence-transformers/all-MiniLM-L6-v2` on CPU, Windows, Python 3.12.10, with torch 2.15.0+cpu, transformers 5.27.0, sentence-transformers 6.3.0, chromadb 1.5.9, langchain-text-splitters 1.2.0, numpy 2.2.6. Documents and queries share one encoder and the same normalization.
+
+The corpus contains 18 distinct policies. Each embedded string uses `<doc_id>: <text>` so a quoted policy identifier travels with its terms. The two letters immediately after ZPOL- supply the category metadata.
+
+| Representation   |   Longest (characters) |   Total chunks |
+|:-----------------|-----------------------:|---------------:|
+| Policy text      |                    130 |             18 |
+| Indexed string   |                    142 |             18 |
+
+Both measured maxima are below the 300-character limit. Recursive character splitting with zero overlap returned one unchanged chunk per policy in both representations. Smaller chunks could separate a refund condition from its time limit or its policy identifier.
+
+Embedding shape (18, 384), dimension 384. Corpus norm range 1.000000000 to 1.000000119; maximum absolute deviation from one 1.192e-07. Corpus, stored and query vectors passed finite-value and unit-norm checks (absolute tolerance 1e-6, zero relative tolerance).
+
+Persistent collection `zomato_help_center_minilm` in `chroma_store/` contains 18 records. Configured HNSW distance: `cosine`. Read-back checks matched IDs, complete indexed texts, metadata and supplied embeddings.
+
+**Filtered query:** How long does a refund take if I cancel before the restaurant accepts my order?
+
+Metadata filter: `where={"category": "RF"}`.
+
+|   Rank | Document ID   | Category   | Indexed text                                                                                                                                   |   Cosine distance |   Cosine similarity |
+|-------:|:--------------|:-----------|:-----------------------------------------------------------------------------------------------------------------------------------------------|------------------:|--------------------:|
+|      1 | ZPOL-RF-02    | RF         | ZPOL-RF-02: An order cancelled before the restaurant accepts it is refunded in full to the original payment method within 5 to 7 working days. |        0.28244823 |          0.71755177 |
+|      2 | ZPOL-RF-03    | RF         | ZPOL-RF-03: An order cancelled after preparation has started receives a refund of at most 50 percent of the food value.                        |        0.47684801 |          0.52315199 |
+|      3 | ZPOL-RF-01    | RF         | ZPOL-RF-01: Refunds for wrong or missing items are approved within 24 hours of delivery when the issue is reported in the app.                 |        0.47830933 |          0.52169067 |
+
+Similarity equals one minus the returned cosine distance. Each similarity agreed with the direct normalized-vector dot product within 1e-5. This single filtered demonstration checks index behaviour; broader relevance evaluation is pending.
+
+Rebuild from the repository root with `python -m scripts.partD_build_index`. The runner upserts source policies and removes obsolete IDs only in the designated collection. The local Chroma directory is Git-ignored.

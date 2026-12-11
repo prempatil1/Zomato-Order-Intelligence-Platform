@@ -165,7 +165,17 @@ The runner reproduces segmentation, PCA and abnormal-basket evaluation, then eva
 
 ## Part D — Ticket triage
 
-Task 1 was run on Windows with the locally cached `Qwen/Qwen2.5-0.5B-Instruct` model in float32 on CPU, using Python 3.12.10, PyTorch 2.15.0+cpu and Transformers 5.27.0. From the repository root in the activated environment, run `python -m scripts.partD_triage` to evaluate both prompts on the same 100 tickets. The student interpretation and final technical approval are pending.
+Task 1 was verified on Windows with the locally cached `Qwen/Qwen2.5-0.5B-Instruct` model in float32 on CPU, using Python 3.12.10, PyTorch 2.15.0+cpu and Transformers 5.27.0. From the repository root in the activated environment, run `python -m scripts.partD_triage` to evaluate both prompts on the same 100 tickets.
+
+### Rebuilding the policy index
+
+In a fresh environment with the requirements installed, acquire the public embedding model once while online with `hf download sentence-transformers/all-MiniLM-L6-v2`. Skip the download when the model is already cached. From the repository root, the following command uses the cached model on CPU and writes normalized vectors to a persistent Chroma collection configured with cosine distance:
+
+```powershell
+python -m scripts.partD_build_index
+```
+
+The build verifies the stored policies, runs a refund-category query and publishes Task 2 in the existing [support assistant report](reports/partD_support_assistant.md). The local `chroma_store/` directory can be rebuilt and is Git-ignored. Task 2 runtime, persistence, rebuild idempotency and report preservation checks passed.
 
 ## Status
 
