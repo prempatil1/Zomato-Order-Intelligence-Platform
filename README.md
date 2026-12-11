@@ -201,6 +201,21 @@ The first command uses model-free fixtures. The second calibrates six thresholds
 
 Below the selected dense cosine threshold the assistant returns exactly `I don't have information about that. Please contact support.` without generation. Equality passes. For passing questions it fuses the dense and BM25 candidates, applies the Task 3 cross-encoder winner, and passes the top three indexed policies to cached Qwen. Task 4 runtime verification and technical review passed. The selected dense cosine threshold is 0.25, achieving 20/24 correct gate decisions (83.33%), with 16/16 golden questions allowed and 4/8 out-of-scope questions refused. This rate measures gate decisions rather than answer accuracy. Measured generation limitations and the threshold interpretation are documented in the support assistant report.
 
+### Task 5 guardrails
+
+Call `app.safe_support.safe_answer(question)` for guarded policy support. The harm policy handles self-harm support first, blocks threats and targeted abuse, and lets ordinary complaints proceed. A fixed phrase check and a separate cached Qwen security classifier then assess the same message. Either may block it. Invalid classifier JSON also blocks the request and is counted separately during evaluation.
+
+Allowed questions use the existing Task 4 assistant. Every response passes through a sanitizer that masks email addresses and contiguous ten- and sixteen-digit numbers. For HTTP(S) and www-prefixed links, it accepts only the exact hostname `support.example.com` with no user information or port. The result includes sources, guard decisions, skipped stages and redaction counts. These limited rules can miss harmful paraphrases and other personal-data formats.
+
+From the repository root, run:
+
+```powershell
+python -m scripts.partD_guardrails --check-only
+python -m scripts.partD_guardrails
+```
+
+The first command checks fixtures and routing with model doubles. The second evaluates 20 fixed messages with cached CPU Qwen, prints confusion counts, precision, recall and invalid outputs, and publishes the measured tables in the support report. Task 5 runtime verification and technical review passed. The keyword and combined guards achieved 75% precision and 60% recall, while the local model-based classifier detected none of the ten attacks. All eight harmful-content fixtures and eight output-sanitization fixtures passed. A supplementary end-to-end test allowed a frustrated customer and generated a professional response, although policy grounding remained incomplete. Measured limitations and the final interpretation are documented in the support assistant report.
+
 ## Status
 
 **Parts A, B and C are complete and locally verified.** Parts D and E remain under development.
