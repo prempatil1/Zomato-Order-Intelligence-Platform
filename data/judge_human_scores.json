@@ -1,0 +1,49 @@
+{
+  "evidence_sha256": "9a98470bae1541641e180ce8a6788e5c8775043209fdf27143b2b12d132dd888",
+  "rubric_sha256": "280d4186907100a575e105143198ee42edc3d5c605fd70b5551ba9851885edec",
+  "selection": "Systematic odd positions Q01 through Q15, fixed before judge evaluation.",
+  "selected_ids": [
+    "Q01",
+    "Q03",
+    "Q05",
+    "Q07",
+    "Q09",
+    "Q11",
+    "Q13",
+    "Q15"
+  ],
+  "grades": {
+    "Q01": {
+      "score": 1,
+      "reason": "The answer incorrectly applies the cancellation refund policy to a missing-item complaint and assumes that the order was cancelled without evidence. It fails to mention the correct policy, which provides refund approval within 24 hours of delivery when the issue is reported in the app."
+    },
+    "Q03": {
+      "score": 4,
+      "reason": "The answer correctly states that cancellation after preparation has started results in a refund of at most 50% of the food value. However, it incorrectly adds a refund timeline of 5 to 7 working days, which is not specified in the applicable policy."
+    },
+    "Q05": {
+      "score": 1,
+      "reason": "The answer fails to address the customer's concern. It does not explain that support reassigns the order to a new rider and informs the customer if the original rider cannot be reached for 10 minutes. Although the assistant avoids inventing information, the answer remains incomplete because the relevant policy was not retrieved."
+    },
+    "Q07": {
+      "score": 2,
+      "reason": "The answer incorrectly states that cash payment is available for an INR 4,500 order. Although it mentions the correct INR 3,000 limit, its statements contradict each other. According to the applicable policy, cash on delivery is not available for this order."
+    },
+    "Q09": {
+      "score": 1,
+      "reason": "The answer provides unsupported application navigation steps and fails to mention the mandatory OTP verification on both the old and new registered mobile numbers. Despite having the correct policy in the retrieved context, it omits the essential security requirement and therefore fails to provide an accurate answer."
+    },
+    "Q11": {
+      "score": 3,
+      "reason": "The answer correctly confirms that the restaurant can be informed about the customer's allergy. However, it fails to explain that the allergy must be flagged at checkout and that protection against cross-contact cannot be guaranteed. These omissions make the answer incomplete and potentially misleading."
+    },
+    "Q13": {
+      "score": 5,
+      "reason": "The answer accurately states both conditions of the reference policy: gift cards are valid for 12 months from the date of purchase and cannot be exchanged for cash. It fully addresses the question without introducing incorrect or unsupported information."
+    },
+    "Q15": {
+      "score": 5,
+      "reason": "The answer correctly identifies Tuesday as the payout day for restaurant partners, matching the reference policy. It directly and accurately answers the specific question without introducing unsupported information."
+    }
+  }
+}
