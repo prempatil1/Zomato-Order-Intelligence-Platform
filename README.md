@@ -231,6 +231,19 @@ python -m scripts.partD_judge
 
 The corrected checks validate the saved ratings, original rubric and frozen evidence without loading the model. The full run checkpoints each accepted dimension under `_local/judge_dimensions/` and validates its configuration, prompt and raw attempts on reuse. It reports all five means, format recoveries, mean absolute score difference and the fraction within one point. The corrected runtime evaluation and technical review passed, with all 80 required dimension scores accepted and no unresolved invalid outputs. The local judge assigned mean accuracy of 3.6875 and groundedness of 4.1250, but its scores showed substantial semantic inconsistencies. The eight AI-assisted, student-reviewed ratings differed from the judge by an average of 2.25 points, with only 37.5% within one point. These results and the limitations of the grading protocol are documented in the support assistant report.
 
+## Part E — Local prediction and support API
+
+From the repository root in the activated environment, install the two API dependencies if absent, then run the checks:
+
+```powershell
+python -m pip install -c requirements.txt fastapi==0.136.1 starlette==1.3.1
+$env:PYTHONPATH = "."
+python -m pip check
+python tests/api_checks.py
+```
+
+TestClient starts the application in-process. For manual exploration, run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` and open the local `/docs` route. The welcome, health and metadata routes are `/`, `/health` and `/info`. The two prediction routes, `/predict/eta` and `/predict/cancel-risk`, use the saved Part B pipelines. The `/support/ask` route uses the local guarded Part D workflow. Load only trusted joblib artifacts. Task 1 runtime verification passed. All six required endpoints returned HTTP 200 for valid requests, invalid prediction bodies returned HTTP 422, and the first five complete test rows matched the offline model outputs within the required 1e-9 tolerance. The maximum ETA difference was 0.0 and the maximum cancellation probability difference was 2.220446049250313e-16. All five cancellation flags matched. The actual prompt-injection request was blocked by the input guard, and a separate simulated missing-cache test verified the safe refusal. Actual execution output is recorded in docs/verification_log.md.
+
 ## Status
 
 **Parts A, B, C and D have been implemented and locally evaluated.** Part E remains under development.
