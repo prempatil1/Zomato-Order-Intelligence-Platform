@@ -86,3 +86,198 @@ Get-FileHash -Algorithm SHA256 -LiteralPath models/eta_pipeline.joblib,models/ca
 |---|---|
 | models/eta_pipeline.joblib | `82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189` |
 | models/cancel_pipeline.joblib | `0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0` |
+
+## Part E Task 2 — Packaging and Docker
+
+**Verified on Linux AMD64.** The student executed the following commands in Windows PowerShell. Opening Docker Desktop resolved the initial engine connection failure. The submission used Docker.
+
+### Engine availability and recovery
+
+~~~text
+docker --version
+Docker version 29.7.2, build a7dcaa6
+
+docker version
+Client:
+ Version:           29.7.2
+ API version:       1.55
+ Go version:        go1.26.5
+ Git commit:        a7dcaa6
+ Built:             Wed Aug  5 18:31:33 2026
+ OS/Arch:           windows/amd64
+ Context:           desktop-linux
+failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.
+~~~
+
+After Docker Desktop started, the server responded and confirmed the Linux architecture.
+
+~~~text
+docker version
+Client:
+ Version:           29.7.2
+ API version:       1.55
+ Go version:        go1.26.5
+ Git commit:        a7dcaa6
+ Built:             Wed Aug  5 18:31:33 2026
+ OS/Arch:           windows/amd64
+ Context:           desktop-linux
+
+Server: Docker Desktop 4.89.0 (238018)
+ Engine:
+  Version:          29.7.2
+  API version:      1.55 (minimum version 1.40)
+  Go version:       go1.26.5
+  Git commit:       6a43e3d
+  Built:            Wed Aug  5 18:28:36 2026
+  OS/Arch:          linux/amd64
+  Experimental:     false
+ containerd:
+  Version:          v2.3.3
+  GitCommit:        aad11006b869517fcd3009450b6f82da282e1a9b
+ runc:
+  Version:          1.4.3
+  GitCommit:        v1.4.3-0-gbb14dabe
+ docker-init:
+  Version:          0.19.0
+  GitCommit:        de40ad0
+
+docker info --format '{{.OSType}}/{{.Architecture}}'
+linux/x86_64
+~~~
+
+### Measured build
+
+~~~text
+docker build -t zomato-order-intelligence:local .
+[+] Building 469.5s (16/16) FINISHED                                                                                                  docker:desktop-linux
+ => [internal] load build definition from Dockerfile                                                                                                  0.1s
+ => => transferring dockerfile: 460B                                                                                                                  0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                   3.3s
+ => [auth] library/python:pull token for registry-1.docker.io                                                                                         0.0s
+ => [internal] load .dockerignore                                                                                                                     0.1s
+ => => transferring context: 520B                                                                                                                     0.0s
+ => [ 1/10] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                          15.9s
+ => => resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                             0.1s
+ => => sha256:286d8c291daa64125703b22c3d009462bcae0b630eaa16ad5b934502c4917233 248B / 248B                                                            0.3s
+ => => sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712 12.12MB / 12.12MB                                                      4.0s
+ => => sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6 1.29MB / 1.29MB                                                        5.0s
+ => => sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861 29.84MB / 29.84MB                                                     14.7s
+ => => extracting sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861                                                             0.5s
+ => => extracting sha256:30cf67d7101c07c55eef20970bc403fbde5f8600c2c4c38b4881a2da4fffb0b6                                                             0.1s
+ => => extracting sha256:e3e428093f5e80791498526d73a46eabf0e69575dc10897cf47aa99120e41712                                                             0.3s
+ => => extracting sha256:286d8c291daa64125703b22c3d009462bcae0b630eaa16ad5b934502c4917233                                                             0.0s
+ => [internal] load build context                                                                                                                     0.2s
+ => => transferring context: 212.44kB                                                                                                                 0.1s
+ => [ 2/10] WORKDIR /app                                                                                                                              0.3s
+ => [ 3/10] COPY requirements.txt .                                                                                                                   0.1s
+ => [ 4/10] RUN python -m pip install --no-cache-dir -r requirements.txt                                                                            398.8s
+ => [ 5/10] COPY app/ app/                                                                                                                            0.3s
+ => [ 6/10] COPY src/ src/                                                                                                                            0.1s
+ => [ 7/10] COPY guardrails/ guardrails/                                                                                                               0.1s
+ => [ 8/10] COPY models/ models/                                                                                                                      0.1s
+ => [ 9/10] COPY data/ data/                                                                                                                          0.1s
+ => [10/10] COPY prompts/ prompts/                                                                                                                    0.1s
+ => exporting to image                                                                                                                               49.9s
+ => => exporting layers                                                                                                                              39.5s
+ => => exporting manifest sha256:13ee47ab6f00dcd866edaf29a7ceff943e12c507900c9a7ecbf7e199dece1c66                                                     0.0s
+ => => exporting config sha256:2a377cb70a58f3fbb1b4a281d703ad74ca0981101b037e8aa4294846690f955c                                                       0.0s
+ => => exporting attestation manifest sha256:e3b7979cdc615a9b3e84a1aee1c43ee9b0f35e5d773d1f6f28c9854f4c696b64                                         0.0s
+ => => exporting manifest list sha256:3ed3a2878adcfa233a3e02b9886fc42c72ef03289c7c6837b1b8c84ee6c7752e                                                0.0s
+ => => naming to docker.io/library/zomato-order-intelligence:local                                                                                    0.0s
+ => => unpacking to docker.io/library/zomato-order-intelligence:local                                                                                10.2s
+~~~
+
+### Container startup, health, Linux dependencies and cleanup
+
+The measured run omitted --rm to retain diagnostic logs. The student explicitly stopped and removed the container and retained the image. The container checks covered startup, health and the listed dependencies. Prediction parity and support requests were outside this run.
+
+~~~text
+docker images zomato-order-intelligence
+                                                                                                                                       i Info →   U  In Use
+IMAGE                             ID             DISK USAGE   CONTENT SIZE   EXTRA
+zomato-order-intelligence:local   3ed3a2878adc       3.25GB          833MB
+
+docker run -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelligence:local
+df7fde8ef87a3b9d55d649ee813c94d36758732241aa4838106c8941fe730c16
+
+docker logs zomato-api
+INFO:     Started server process [1]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+
+docker ps -a --filter "name=zomato-api"
+CONTAINER ID   IMAGE                             COMMAND                  CREATED          STATUS          PORTS                      NAMES
+df7fde8ef87a   zomato-order-intelligence:local   "python -m uvicorn a…"   44 seconds ago   Up 43 seconds   127.0.0.1:8000->8000/tcp   zomato-api
+
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
+{"status":"ok"}
+
+docker exec zomato-api python -m pip check
+No broken requirements found.
+
+docker exec zomato-api python -c "import torch; print('PyTorch:', torch.__version__); print('CUDA build:', torch.version.cuda)"
+PyTorch: 2.15.0+cpu
+CUDA build: None
+
+docker exec zomato-api python -c "import xgboost; print('XGBoost:', xgboost.__version__)"
+XGBoost: 3.4.1
+
+docker stop zomato-api
+zomato-api
+
+docker rm zomato-api
+zomato-api
+~~~
+
+The image uses Python 3.12 slim and the pinned requirements, including the PyTorch CPU index and CPU build. Building needs registry access for the base image and packages. The build context excludes the Chroma store and downloaded model weights. When these resources are missing, `/support/ask` may return `I don't have information about that. Please contact support.` with `refused=true`. Only the container health request is required for this verification.
+
+### Reproduction procedure — check availability first
+
+From the repository root in Windows PowerShell, run:
+
+```powershell
+docker --version
+docker version
+```
+
+The first command checks the CLI. An unrecognized command means the CLI is unavailable on PATH. The second command should report both Client and Server. If only Client appears with a connection error, the engine is unreachable. Stop before building if either check fails and retain the exact error for review.
+
+### Build and run with an accessible Linux engine
+
+For convenient reproduction, the command below uses --rm for automatic container cleanup. Run each command after the previous one succeeds. Save the exact package and error if installation fails.
+
+```powershell
+docker build -t zomato-order-intelligence:local .
+docker run --rm -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelligence:local
+docker logs zomato-api
+```
+
+Wait for application startup in the logs before checking the running container and calling the endpoint. The expected health response is `{"status":"ok"}`.
+
+```powershell
+docker ps --filter "name=zomato-api"
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
+docker stop zomato-api
+```
+
+If the container exits early, capture any available logs and the terminal error. The normal run removes stopped containers. If necessary, repeat the run command without `--rm` for diagnosis, then inspect `docker logs zomato-api` before retrying. Remove that diagnostic container with `docker rm zomato-api` once stopped and its logs saved.
+
+### Conditional local fallback — not used for this submission
+
+Use this path only if Docker cannot be installed or used and the reason has been established. Keep the Dockerfile and ignore rules. Record the specific blocker, whether a build was attempted, and the local health response. Linux container compatibility then remains unverified.
+
+In the first terminal with the local environment activated:
+
+```powershell
+$env:PYTHONPATH = "."
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In the second terminal after startup:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
+```
+
+Stop the local server with Ctrl+C in the first terminal.

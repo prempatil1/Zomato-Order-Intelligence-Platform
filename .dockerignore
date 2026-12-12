@@ -1,0 +1,17 @@
+# Send only serving inputs. Keep Git, virtual environments, private files,
+# local caches, Chroma storage, logs and development outputs outside the build.
+**
+!requirements.txt
+!app/*.py
+!src/*.py
+!guardrails/*.py
+!models/eta_pipeline.joblib
+!models/cancel_pipeline.joblib
+!models/cancel_threshold.json
+!models/rag_threshold.json
+!data/restaurants.csv
+!data/help_center.json
+!data/golden_set.json
+!data/oos_questions.json
+!prompts/security_classifier.txt
+!prompts/rag_answer.txt

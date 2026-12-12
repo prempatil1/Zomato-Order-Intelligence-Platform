@@ -244,6 +244,25 @@ python tests/api_checks.py
 
 TestClient starts the application in-process. For manual exploration, run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` and open the local `/docs` route. The welcome, health and metadata routes are `/`, `/health` and `/info`. The two prediction routes, `/predict/eta` and `/predict/cancel-risk`, use the saved Part B pipelines. The `/support/ask` route uses the local guarded Part D workflow. Load only trusted joblib artifacts. Task 1 runtime verification passed. All six required endpoints returned HTTP 200 for valid requests, invalid prediction bodies returned HTTP 422, and the first five complete test rows matched the offline model outputs within the required 1e-9 tolerance. The maximum ETA difference was 0.0 and the maximum cancellation probability difference was 2.220446049250313e-16. All five cancellation flags matched. The actual prompt-injection request was blocked by the input guard, and a separate simulated missing-cache test verified the safe refusal. Actual execution output is recorded in docs/verification_log.md.
 
+### Docker packaging
+
+Docker verification passed on Docker Desktop 4.89.0 with Linux AMD64 and Docker Engine 29.7.2. The image built successfully in 469.5 seconds, the application completed startup, and the container returned {"status":"ok"} from /health. The container's pip check passed, PyTorch reported 2.15.0+cpu with no CUDA build, and XGBoost 3.4.1 imported successfully. Actual build, run, health and cleanup evidence is recorded in docs/verification_log.md. From the repository root, check `docker --version` and `docker version` first. Proceed when the Linux engine returns a Server section. The reproduction command uses --rm for automatic cleanup. The measured run used explicit removal. The build needs access to the base image and package registries and uses the pinned CPU PyTorch build.
+
+```powershell
+docker build -t zomato-order-intelligence:local .
+docker run --rm -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelligence:local
+docker logs zomato-api
+```
+
+After startup, verify the loopback-only service and stop it:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
+docker stop zomato-api
+```
+
+The image excludes the local Chroma store and downloaded Hugging Face weights. Support requests may receive the resource-unavailable refusal. For local execution use the Uvicorn command above. The [verification log](docs/verification_log.md) includes the conditional Docker-unavailable procedure.
+
 ## Status
 
 **Parts A, B, C and D have been implemented and locally evaluated.** Part E remains under development.

@@ -135,3 +135,113 @@ The previous Part D evaluations demonstrated weaknesses in generation grounding,
 The current task establishes the required serving functionality and measured offline/API consistency. Container packaging, release gates, structured monitoring, drift detection and responsible AI controls remain separate tasks.
 
 **AI-use disclosure:** AI assisted with implementation planning, source-code review and drafting this interpretation from the actual student-executed verification results. No additional prediction or support outputs were fabricated. The interpretation requires the student's review and understanding.
+
+## Task 2 — Packaging and Docker
+
+The Dockerfile defines a shared Python 3.12 Linux environment for the API. The official `python:3.12-slim` tag follows the development interpreter's minor version. The tag can move between patch releases. Docker installs the pinned requirements before copying application files, so a source edit can reuse the dependency layer. The existing extra index and `torch==2.15.0+cpu` request CPU PyTorch.
+
+### Platform and dependency checks
+
+Static inspection found exact pins for the imported third-party packages, with no editable installs, local package paths or explicit CUDA pins. No Windows-only distribution requiring a marker was identified. Windows dependency checks cover the local environment. A Linux build still needs compatible wheels or source builds for the target architecture. In particular, the installed Windows metadata for PyTorch and XGBoost lists conditional Linux GPU dependencies. The tested Linux installation passed pip check. The PyTorch build identified itself as CPU-only. The supplemental imports do not establish the contents of every transitive dependency. The image adds no separate OpenMP package.
+
+### Runtime files and startup
+
+Git exclusions govern tracking. The Docker context has a separate allow-list for Python modules under `app/`, `src/` and `guardrails/`, the requirements file and these runtime inputs:
+
+- Both Part B joblib pipelines, the saved cancellation rule and the restaurant lookup. Startup checks the artifact hashes and retains the inclusive 0.13 cancellation threshold.
+- The RAG threshold configuration and its three fingerprint inputs, `help_center.json`, `golden_set.json` and `oos_questions.json`, plus the security classifier and RAG answer prompts.
+
+The working directory is `/app`. Starting Uvicorn with `python -m` makes that directory available for imports and resolves relative support paths. Uvicorn listens on `0.0.0.0:8000` inside the container. The local run publishes the port only on host loopback. Startup uses the saved predictors. Training, dataset generation and index construction remain separate workflows.
+
+The build omits private development files, virtual environments, caches, downloaded language and retrieval models, prediction logs and `chroma_store/`. Hugging Face runs offline. The guarded assistant can return its resource-unavailable refusal with empty sources. The simulated cache failure in Task 1 does not verify that path inside the container.
+
+### Verification and interpretation
+
+The student completed the Linux container checks recorded in docs/verification_log.md. The Docker-unavailable fallback was unused. BuildKit timings can overlap, so the total below comes directly from its completion line.
+
+| Verification | Actual result |
+|---|---|
+| Docker Desktop | 4.89.0 |
+| Docker Engine | 29.7.2 |
+| Container architecture | Linux AMD64 |
+| Build completion | 16/16 steps finished |
+| Build duration | 469.5 seconds |
+| Dependency installation duration | 398.8 seconds |
+| Build-context transfer | 212.44 kB |
+| Image tag | zomato-order-intelligence:local |
+| Image ID | 3ed3a2878adc |
+| Image disk usage | 3.25 GB |
+| Image content size | 833 MB |
+| Application startup | Complete |
+| Health response | {"status":"ok"} |
+| Linux dependency check | No broken requirements found |
+| PyTorch | 2.15.0+cpu |
+| PyTorch CUDA build | None |
+| XGBoost | 3.4.1 |
+| Container cleanup | Stopped and removed |
+| Docker-unavailable fallback | Not used |
+
+### Reproducibility
+
+- Observed python:3.12-slim base digest — sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+- Resulting manifest-list digest — sha256:3ed3a2878adcfa233a3e02b9886fc42c72ef03289c7c6837b1b8c84ee6c7752e
+
+The moving base tag may resolve to a different image on a later build.
+
+### Student interpretation
+
+**Containerization and cross-platform reproducibility**
+
+The previous FastAPI task verified the application within a Windows Python virtual environment. This task packaged the same application and saved predictive artifacts into a Linux Docker image.
+
+Docker initially reported that the Linux engine was unavailable. After Docker Desktop was opened, the engine became accessible and reported a Linux AMD64 environment. This was a resolved environment startup issue rather than an observed defect in the application.
+
+The image was built successfully using the Python 3.12 slim base and the existing pinned dependency set. The application started inside the Linux container, completed its startup checks and returned the required health response, {"status":"ok"}.
+
+These results establish that the current packaging configuration supports the tested Linux environment without relying on the assignment's Docker-unavailable fallback.
+
+**Dependency reproducibility and CPU deployment**
+
+The image installed the existing pinned dependencies without changing their versions. The container's pip check reported no broken requirements.
+
+PyTorch reported version 2.15.0+cpu and a CUDA build value of None, confirming that the installed PyTorch distribution is CPU-only.
+
+XGBoost version 3.4.1 also imported successfully. Therefore, the tested Linux image did not require adding a separate libgomp1 package to support this import.
+
+These checks support compatibility of the installed environment for the tested imports and application startup. They do not independently establish that every optional library function or every dependency is free of GPU-related components.
+
+**Build efficiency and runtime resources**
+
+The Docker build completed in 469.5 seconds. Dependency installation took 398.8 seconds, representing approximately 84.94 percent of the reported total build duration.
+
+Installing requirements before copying application source allows Docker to reuse the dependency layer when only application files change. The exact performance of a subsequent cached build was not measured.
+
+The allow-list in .dockerignore limited the transferred build context to 212.44 kB. The resulting Docker image reported 3.25 GB of disk usage and 833 MB of content size. These metrics describe different aspects of the packaged image and should not be treated as interchangeable.
+
+The small build context does not imply a similarly small final image because the installed machine-learning dependencies contribute substantially to the runtime environment.
+
+The image includes the saved ETA and cancellation pipelines, the cancellation threshold and the restaurant attribute lookup. These resources allow the existing feature-engineering and prediction code to initialize without retraining models.
+
+**Support resources and deployment boundaries**
+
+The Docker build intentionally excludes the local Chroma store and downloaded Hugging Face model weights. The image also enables Hugging Face offline mode to avoid automatic model downloads.
+
+The existing application contains a resource-unavailable refusal path, which was tested using a simulated cache failure during Task 1. However, no actual support request was issued inside this container.
+
+The required Docker health check passed. This confirms application startup and endpoint accessibility, but does not establish container-specific prediction parity, full support functionality or production readiness.
+
+Uvicorn listens on all interfaces inside the container, while Docker publishes the host port only on 127.0.0.1. This makes the tested service accessible locally without intentionally exposing it to other machines.
+
+The diagnostic container was stopped and explicitly removed after verification, while the image was retained for later use.
+
+**Limitations and future maintenance**
+
+The Python base image uses a moving minor-version tag. Its observed digest is recorded, but future builds may resolve a different patch-level base image.
+
+The current verification covers one Windows host using Docker Desktop and a Linux AMD64 container. Other processor architectures and fresh-clone environments remain unverified.
+
+Future changes to imported serving modules or required runtime resources must also be reflected in the Dockerfile and its allow-list. In particular, subsequent monitoring integration may require the container to include new mlops modules.
+
+The current task demonstrates reproducible packaging instructions, successful Linux application startup and the required health response. Additional release gates, monitoring, drift detection and responsible AI checks remain separate tasks.
+
+**AI-use disclosure:** AI assisted with packaging implementation, source review and drafting this interpretation from actual student-executed Docker commands and outputs. No additional Docker build, prediction or support results were fabricated. The interpretation remains subject to student review and understanding.
