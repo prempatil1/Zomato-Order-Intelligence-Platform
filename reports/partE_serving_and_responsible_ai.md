@@ -418,3 +418,228 @@ Passing these gates establishes the specified checks for the existing saved mode
 Structured monitoring, drift detection and responsible AI assessments remain separate tasks.
 
 **AI-use disclosure:** AI assisted with implementation planning, source review and drafting this interpretation from the actual student-executed release-gate results. No additional prediction results, gate outputs or execution statuses were fabricated. The interpretation remains subject to student review and understanding.
+
+## Task 4 — Structured logging and metrics
+
+Only POST requests to `/predict/eta` and `/predict/cancel-risk` enter `logs/predictions.jsonl`. Middleware records one outcome in a finally block without reading request bodies. GET and support traffic stay outside the prediction log.
+
+| Allowed fields | Meaning |
+|---|---|
+| timestamp, model_version, endpoint | UTC completion timestamp with offset, verified model SHA-256 version and fixed route |
+| prediction | ETA minutes or saved binary cancellation flag, null on failure |
+| confidence, confidence_kind | Positive-class probability for cancellation, null with unavailable_regression for ETA or unavailable_error on failure |
+| latency_ms, error | Monotonic elapsed milliseconds and null, validation or prediction |
+
+The cancellation score is compared inclusively with 0.13. It estimates cancellation risk, not the probability that the flag is correct. Part B's segment RMSE describes groups and cannot supply calibrated uncertainty for one ETA. No proxy percentage is inferred. The allow-list omits identifiers, checkout fields, headers, secrets, exception text and support content. Non-finite JSON numbers are rejected.
+
+A process-local lock serializes appends and updates. Successful predictions and errors are counted separately, including one error per rejected 422 request. The gauge divides the sum of the last 100 successful cancellation flags by the number available and is null before the first. The in-memory distribution contains all prediction attempts from middleware entry through response creation or failure, excluding the log write, network and client processing. This single-worker design needs writable storage and a retention plan for longer runs. Restarts reset metrics and workers do not aggregate them.
+
+The [benchmark procedure](../docs/verification_log.md) isolates error checks and measures 100 valid predictions per route sequentially with TestClient. P99 exposes slow requests near the upper tail that a mean can hide. With 200 requests that estimate depends heavily on a few observations.
+
+| Batch | P50 ms | P95 ms | P99 ms |
+|---|---|---|---|
+| 200 requests | 6.376600 | 6.847550 | 7.501291 |
+
+### Local benchmark interpretation
+
+The monitoring integration recorded 200 successful prediction requests, consisting of 100 ETA and 100 cancellation-risk requests, without benchmark errors. The 200 recorded events matched the number of measured requests. Separate supplemental checks exercised invalid input, prediction exceptions and exclusion of non-prediction traffic.
+
+The last-100 cancellation gauge was 16%, because 16 of the 100 measured cancellation predictions were flagged. This is the observed flag share in the selected benchmark sample, not the underlying cancellation prevalence or an estimate of the production cancellation rate.
+
+The observed P50, P95 and P99 latencies were 6.376600, 6.847550 and 7.501291 milliseconds. P99 matters because it describes upper-tail latency and can expose slow requests that the average conceals.
+
+These measurements came from sequential local TestClient requests after application startup. They exclude network transport, logging write time and client processing and do not establish production throughput or concurrent-load performance. A P99 estimate based on 200 observations is also sensitive to a small number of slow requests.
+
+The prediction log uses an explicit field allow-list. The published records contain model identities, timestamps, prediction outputs, confidence information, latency and sanitized error status without raw checkout fields, customer identifiers, credentials or support conversations.
+
+The cancellation confidence field contains the model's positive-class probability, not a calibrated probability that the binary decision is correct. The ETA confidence field is null because the saved regression pipeline does not provide defensible calibrated individual confidence. The explicit unavailable_regression marker avoids inventing precision.
+
+This null representation is an acknowledged interpretation of the assignment's confidence-value requirement. A future numerical regression confidence field would require a justified, separately validated uncertainty method.
+
+The process-local monitor maintains counters, a rolling cancellation gauge and observed latency values. Metrics reset on restart and do not aggregate across workers. The latency history and log storage require retention and capacity controls before sustained production use. Writable logging storage is necessary; storage failures may affect request handling.
+
+AI assisted with implementation planning, source review and drafting this interpretation from student-executed evidence. No additional measurements were fabricated. The interpretation remains subject to student review and understanding.
+
+### Regression and container verification
+
+The [verification log](../docs/verification_log.md) contains all 20 benchmark samples and two separate Docker records. The post-integration API check reproduced five flags and had maximum absolute differences of 0.0 minutes and 2.220446049250313e-16 in cancellation probability. Ten invalid requests returned HTTP 422. Support exercised generation, injection blocking and missing-resource refusal.
+
+After the stopped engine was started, the updated Linux AMD64 build reused the dependency layer and included monitoring. Health and pip check passed. The synthetic request returned ETA 48.479846627694684 minutes and cancellation probability 0.01686109964128137 (flag 0 at 0.13). Logged latencies were 21.00183999999672 and 10.243828000000121 ms. Both errors were null. Container support inference remains untested.
+
+## Task 5 — Drift detection
+
+Run `python -m mlops.drift` on the original unimputed split. For items, order value, distance, actual preparation time, rider load and promotion use, drop missing observations independently. Actual preparation time is monitored for data quality only. The other five and weather are checkout inputs. Two-sided KS measures the largest empirical cumulative distribution gap and supplies a p-value. PSI measures binned shifts and determines the alert.
+
+For each numeric feature use the training deciles including both endpoints, deduplicate edges, then extend the outer bins to infinity in each direction. Internal cut points belong to the lower bin. Check that counts cover all retained observations. The same edges apply to both comparisons. After dividing by each population total, replace only zero shares with 0.0001 without renormalizing. Sum (actual − expected) × ln(actual / expected) across bins. One-bin promo PSI is always zero and cannot detect prevalence changes, so retain its KS result. Weather uses clear, rain, heavy_rain and missing, including missing rows in the denominator.
+
+PSI below 0.1 means no drift, 0.1 through 0.2 means monitor and above 0.2 means significant drift. In a deep test copy add 4 km to observed distances. Draw 414 non-heavy rows without replacement using NumPy default_rng seed 42, including missing weather in the pool, to reach 598 heavy-rain rows (25%). Verify unchanged missing distances, unrelated columns and original test data.
+
+### Weather distribution
+
+The fixtures and both drift acceptance checks passed (exit 0). Weather observed counts below exclude missing values, but PSI includes the missing category in each full population.
+
+| Category   |   Train |   Train share |   Test |   Test share |   Shifted |   Shifted share |
+|:-----------|--------:|--------------:|-------:|-------------:|----------:|----------------:|
+| clear      |    6566 |    0.68624582 |   1670 |   0.69816054 |      1353 |      0.56563545 |
+| rain       |    2053 |    0.21456940 |    492 |   0.20568562 |       400 |      0.16722408 |
+| heavy_rain |     756 |    0.07901338 |    184 |   0.07692308 |       598 |      0.25000000 |
+| missing    |     193 |    0.02017140 |     46 |   0.01923077 |        41 |      0.01714047 |
+
+### Training versus original test
+
+| Feature         | Model input         |   Reference observed |   Actual observed |   Bins | KS                   | p                  |             PSI | Decision   |
+|:----------------|:--------------------|---------------------:|------------------:|-------:|:---------------------|:-------------------|----------------:|:-----------|
+| items           | Yes                 |                 9568 |              2392 |      6 | 0.008047658862876254 | 0.9996196957539176 | 0.0008927497324 | No drift   |
+| order_value_inr | Yes                 |                 9568 |              2392 |     10 | 0.013273411371237458 | 0.8861135851211139 | 0.001770640674  | No drift   |
+| distance_km     | Yes                 |                 9180 |              2301 |     10 | 0.014176842691299322 | 0.847073375807622  | 0.00254306951   | No drift   |
+| prep_time_min   | Not a model feature |                 9282 |              2318 |     10 | 0.014360506265292339 | 0.832381302490443  | 0.002466266592  | No drift   |
+| rider_load      | Yes                 |                 9287 |              2314 |      5 | 0.004768656924080175 | 0.999999999992189  | 0.0006638563412 | No drift   |
+| promo_used      | Yes                 |                 9568 |              2392 |      1 | 0.008047658862876254 | 0.9996196957539176 | 0               | No drift   |
+| weather         | Yes                 |                 9375 |              2346 |      4 | N/A                  | N/A                | 0.000681697856  | No drift   |
+
+### Training versus shifted test
+
+| Feature         | Model input         |   Reference observed |   Actual observed |   Bins | KS                   | p                  |             PSI | Decision          |
+|:----------------|:--------------------|---------------------:|------------------:|-------:|:---------------------|:-------------------|----------------:|:------------------|
+| items           | Yes                 |                 9568 |              2392 |      6 | 0.008047658862876254 | 0.9996196957539176 | 0.0008927497324 | No drift          |
+| order_value_inr | Yes                 |                 9568 |              2392 |     10 | 0.013273411371237458 | 0.8861135851211139 | 0.001770640674  | No drift          |
+| distance_km     | Yes                 |                 9180 |              2301 |     10 | 0.6178446143052324   | 3.41e-321          | 4.903582706     | Significant drift |
+| prep_time_min   | Not a model feature |                 9282 |              2318 |     10 | 0.014360506265292339 | 0.832381302490443  | 0.002466266592  | No drift          |
+| rider_load      | Yes                 |                 9287 |              2314 |      5 | 0.004768656924080175 | 0.999999999992189  | 0.0006638563412 | No drift          |
+| promo_used      | Yes                 |                 9568 |              2392 |      1 | 0.008047658862876254 | 0.9996196957539176 | 0               | No drift          |
+| weather         | Yes                 |                 9375 |              2351 |      4 | N/A                  | N/A                | 0.2325588043    | Significant drift |
+
+### Interpretation
+
+The original train-versus-test comparison showed no significant drift in any of the six numeric inputs or the categorical weather distribution. Every measured PSI was below 0.1, which is consistent with the assignment's original random split.
+
+After adding four kilometres to observed delivery distances, the distance PSI increased from 0.00254306951 to 4.903582706. Its KS statistic increased from 0.014176842691299322 to 0.6178446143052324. These results identify a substantial deliberately introduced distribution change.
+
+The weather PSI increased from 0.000681697856 to 0.2325588043 after increasing heavy-rain prevalence to exactly 25%. Exactly 414 rows were relabelled, including five rows that previously had missing weather.
+
+The other five numeric variables retained their original PSI values because the experiment modified only distance and weather. Actual preparation time remained part of the monitoring inventory even though it is excluded from checkout prediction.
+
+The reference quantile approach produced fewer than ten bins for discrete variables. Promotion use collapsed to one bin, making PSI zero by definition. This convention cannot detect binary prevalence shifts, so its KS evidence remains useful.
+
+The original comparison met the assignment requirement of no PSI above 0.2. The shifted comparison met the requirement of significant distance drift. Weather also crossed the significant-drift threshold.
+
+These synthetic drift experiments demonstrate sensitivity to the tested input changes. They do not establish that model performance actually deteriorated or that retraining would improve it.
+
+**AI-use disclosure.** AI helped draft this interpretation from student-executed results. Student review is pending.
+
+### Retraining policy
+
+Monitor alerts over successive windows and investigate data errors or changes in demand before considering retraining. Persistent significant drift triggers evaluation on newly labelled orders, with replacement approved only after comparing performance, subgroup effects and release checks against the current model.
+
+## Task 6 — Responsible AI
+
+### City-level audit
+
+Run `python -m mlops.responsible_ai` from the repository root. The release loader authenticates the frozen pipelines. One positive-class probability vector from the cancellation pipeline on the original checkout inputs supplies both analyses. Apply the saved inclusive 0.13 cutoff without test-set tuning.
+
+For each city report orders, actual cancellations, TP, FP, TN and FN. Selection = (TP + FP) / orders, true-positive rate = TP / (TP + FN), false-positive rate = FP / (FP + TN), and precision = TP / (TP + FP). The demographic parity difference is the range of selection rates. Equal opportunity difference is the range of true-positive rates. Divide the smallest selection rate by the largest for the selection ratio. Flag values strictly below 0.80 for investigation. This screen cannot settle a fairness judgment. A zero denominator makes the rate and any dependent comparison undefined. No city is silently omitted.
+
+| City      |   Orders |   Positives |   TP |   FP |   TN |   FN |   Selection |        TPR |        FPR |   Precision |
+|:----------|---------:|------------:|-----:|-----:|-----:|-----:|------------:|-----------:|-----------:|------------:|
+| Bengaluru |      518 |          33 |   14 |   52 |  433 |   19 |  0.12741313 | 0.42424242 | 0.10721649 |  0.21212121 |
+| Delhi     |      450 |          25 |   11 |   38 |  387 |   14 |  0.10888889 | 0.44000000 | 0.08941176 |  0.22448980 |
+| Hyderabad |      426 |          29 |   18 |   36 |  361 |   11 |  0.12676056 | 0.62068966 | 0.09068010 |  0.33333333 |
+| Mumbai    |      525 |          29 |   18 |   69 |  427 |   11 |  0.16571429 | 0.62068966 | 0.13911290 |  0.20689655 |
+| Pune      |      473 |          41 |   20 |   37 |  395 |   21 |  0.12050740 | 0.48780488 | 0.08564815 |  0.35087719 |
+
+|   Demographic parity difference |   Equal opportunity difference |   Selection ratio | Ratio below 0.80   |
+|--------------------------------:|-------------------------------:|------------------:|:-------------------|
+|                      0.05682540 |                     0.19644723 |        0.65708812 | True               |
+
+All 2,392 orders reconciled, including 157 cancellations and 313 flags (81 TP, 232 FP, 2,003 TN and 76 FN). The audit calculation passed and identified a disparity.
+
+### Interpretation
+
+At the existing 0.13 cancellation threshold, Mumbai had the highest selection rate at approximately 16.57%, while Delhi had the lowest at approximately 10.89%.
+
+The demographic parity difference was approximately 5.68 percentage points. The selection ratio of 0.65708812 was below the 0.80 screening threshold, identifying a city-level disparity that warrants investigation.
+
+The equal-opportunity difference was approximately 19.64 percentage points. Bengaluru had the lowest true-positive rate, while Hyderabad and Mumbai shared the highest. Mumbai also had the highest false-positive rate, and Pune had the highest precision.
+
+These differences indicate variation in model decisions and error patterns across cities. They do not establish the cause of the disparities or prove unlawful discrimination.
+
+Each city contained only 25 to 41 actual cancellations, so relatively few changed outcomes could materially affect the measured subgroup recall. City-level metrics from this synthetic random split therefore provide limited evidence about real-world fairness.
+
+A proposed mitigation is to collect more representative labelled observations for underrepresented conditions and evaluate subgroup calibration and threshold policies using independent validation data.
+
+The trade-off is that mitigation may change overall recall, precision, unnecessary contacts, support workload and business error cost. It also requires additional data collection and validation.
+
+Do not change the deployed threshold using the current held-out results. The mitigation is proposed, not experimentally validated.
+
+A prediction score should support optional assistance rather than automatic cancellation, denial of service or punitive action.
+
+### Privacy inventory
+
+The unit of identification matters. A direct identifier singles out the named entity within this system, including a persistent account or transaction key. A linking key need not reveal a civil identity. Quasi-identifiers can narrow a match with auxiliary information. Non-identifying describes the supplied field in isolation, without promising that combinations are safe. Synthetic data still requires care when designing for live use.
+
+<!-- privacy-start -->
+| File | Field | Classification | Reason |
+|---|---|---|---|
+| restaurants.csv | restaurant_id | Direct identifier | Unique merchant key joining orders, not a customer identity |
+| restaurants.csv | cuisine | Non-identifying | Shared menu category |
+| restaurants.csv | rating | Non-identifying | Rounded merchant aggregate |
+| restaurants.csv | avg_prep_min | Quasi-identifier | A precise operational average can distinguish merchants alongside rating |
+| restaurants.csv | price_tier | Non-identifying | Broad merchant price group |
+| customers.csv | customer_id | Direct identifier | Persistent customer key links purchases to a profile |
+| customers.csv | city | Quasi-identifier | Narrows a customer's geographic group |
+| customers.csv | monthly_orders | Quasi-identifier | Purchase frequency can match a known routine |
+| customers.csv | avg_order_value_inr | Quasi-identifier | Spending profile can be linked to receipts |
+| customers.csv | promo_share | Quasi-identifier | Individual discount habits narrow profile matches |
+| customers.csv | late_night_share | Quasi-identifier | Timing habits can distinguish customers |
+| orders.csv | order_id | Direct identifier | Singles out a transaction linked to an account |
+| orders.csv | customer_id | Direct identifier | Links the transaction to a customer record |
+| orders.csv | restaurant_id | Direct identifier | Identifies the merchant, indirectly revealing customer preference |
+| orders.csv | order_ts | Quasi-identifier | Precise time can match a receipt |
+| orders.csv | city | Quasi-identifier | Narrows the delivery area |
+| orders.csv | items | Quasi-identifier | Distinctive basket sizes help link a purchase |
+| orders.csv | order_value_inr | Quasi-identifier | Exact charge can match a payment record |
+| orders.csv | distance_km | Quasi-identifier | Constrains possible locations around a merchant |
+| orders.csv | prep_time_min | Quasi-identifier | Measured duration can match kitchen records |
+| orders.csv | rider_load | Non-identifying | Small workload count without a rider key |
+| orders.csv | weather | Non-identifying | Shared environmental category |
+| orders.csv | payment_mode | Non-identifying | Broad method with no account number |
+| orders.csv | promo_used | Non-identifying | Binary indicator without coupon or account details |
+| orders.csv | delivery_time_min | Quasi-identifier | Can match a known delivery timeline |
+| orders.csv | cancelled | Non-identifying | Binary outcome, sensitive when linked to an account |
+| orders.csv | refund_issued | Non-identifying | Binary outcome without refund reference |
+| anomaly_truth.csv | order_id | Direct identifier | Identifies a specific injected basket by transaction key |
+| interactions.csv | user_id | Direct identifier | Persistent rating-panel key, separate from customer_id |
+| interactions.csv | restaurant_id | Direct identifier | Identifies the rated merchant |
+| interactions.csv | rating | Non-identifying | A single score is shared, though a rating history can be distinctive |
+| tickets.csv | ticket_id | Direct identifier | Singles out a support case |
+| tickets.csv | text | Quasi-identifier | Complaint details can be distinctive and real messages may contain direct identifiers |
+| tickets.csv | category | Non-identifying | Shared issue label |
+| help_center.json | doc_id | Direct identifier | Identifies a policy document only |
+| help_center.json | text | Non-identifying | Generic policy prose here, screen real free text for personal details |
+| golden_set.json | question | Non-identifying | Generic evaluation question here, live questions may contain names or contacts |
+| golden_set.json | expected_doc_id | Direct identifier | References one policy, no personal identity |
+<!-- privacy-end -->
+
+The student-run schema comparison matched all 38 fields across eight files. It establishes coverage only. Classification depends on context and requires separate privacy review.
+
+Pseudonymisation replaces identifiers with substitutes while retaining a means of relinking them using separate information. Anonymisation removes or transforms information so individuals cannot reasonably be reidentified using available means. Predictable IDs can be guessed and hashed again to recover a link. The prediction log omits entity identifiers altogether because rates and timing require no individual histories. Model versions identify software only. Restrict access and retention because timestamps and scores may still correlate with external records.
+
+### Model documentation
+
+See the [ETA card](../docs/model_card_eta.md), [cancellation card](../docs/model_card_cancel_risk.md) and [decision records and risk register](../docs/decisions.md).
+
+### Human oversight
+
+The [Part B training sweep](partB_cancel_risk.md) minimized out-of-fold error cost at 0.13 (INR 54,510, 1,218 flags). For this proposed policy, reserve calls for at most half the training alerts. The first higher sweep cutoff meeting that workload objective is 0.20 (608 candidates versus 660 at 0.19). Training precision rises from 0.236453 to 0.302632 for this narrower group, but replacing the binary cutoff with 0.20 would cut recall from 0.460064 to 0.293930 and increase error cost to INR 59,400. Keep 0.13 for all flags. The capacity assumption is a proposal, not measured staffing availability.
+
+| Interval     | Action       |   Orders |     Per 1000 |   Positives |       Rate |   Error INR |   Error INR/1000 |
+|:-------------|:-------------|---------:|-------------:|------------:|-----------:|------------:|-----------------:|
+| [0, 0.13)    | No action    |     2079 | 869.14715719 |          76 | 0.03655604 |        9120 |    3812.70903010 |
+| [0.13, 0.20) | Confirmation |      152 |  63.54515050 |          22 | 0.14473684 |        1950 |     815.21739130 |
+| [0.20, 1]    | Human call   |      161 |  67.30769231 |          59 | 0.36645963 |        1530 |     639.63210702 |
+
+Per 1,000 orders the policy would leave approximately 869 without proactive action, send 64 confirmation messages and refer 67 for human calls. Unrounded volumes sum to 1,000. The observed cancellation rates rise from 3.66% to 14.47% to 36.65%. Even in the highest band, most orders did not cancel. The 161 call candidates among 313 test flags exceed half slightly. The proposed training workload assumption does not constrain held-out volumes.
+
+The bands cover 2,392 orders and 157 cancellations. The 76 missed cancellations at INR 120 and 232 false alerts at INR 15 cost INR 12,600 in total, approximately INR 5,267.56 per 1,000. Actual message costs, call costs, effectiveness and savings are unknown. Keep normal support available to all. Review context and contact preferences before outreach, respect opt-outs and require agent review before calling. No score alone can trigger cancellation or penalties.
+
+**AI-use disclosure.** AI assisted with implementation, privacy classification, interpretation and the proposed policy. The student executed the analysis. Student interpretation review remains pending.

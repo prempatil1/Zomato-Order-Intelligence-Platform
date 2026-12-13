@@ -434,3 +434,335 @@ $LASTEXITCODE
 | Deliberate failure | Constant items detected; dependent gates skipped; release BLOCKED | 1 |
 
 The runner reserves exit code 2 for unexpected execution failures and invalid CLI arguments. These runs did not exercise that status.
+
+## Part E Task 4 — Structured logging and metrics
+
+Provenance: student-provided terminal outputs, 13 December 2026.
+Local repository prompt paths, user-specific Docker installation paths and the local build-dashboard link are redacted for portability. The API weight-loading progress bars are summarized. Numerical output, sample log lines and exit statuses are preserved. No inferred result is presented as a measured execution.
+
+The student ran the commands from the repository root. The runner validated all 200 events using separate temporary storage and counters. Error fixtures were excluded from the latency population. The reviewing assistant checked exported source syntax and the 20 exported benchmark records and two container records only. All model, API, statistical and Docker runs were performed by the student.
+
+### Environment, fixtures and benchmark
+
+| Metric | Actual result |
+|---|---|
+| ETA requests | 100 |
+| Cancellation-risk requests | 100 |
+| Total benchmark requests | 200 |
+| Successful predictions | 200 |
+| Errors | 0 |
+| JSON records | 200 |
+| Sample JSON lines | 20 |
+| Flagged cancellation requests | 16 |
+| Gauge | 16.00% |
+| P50 latency | 6.376600 ms |
+| P95 latency | 6.847550 ms |
+| P99 latency | 7.501291 ms |
+| Model-free checks exit status | 0 |
+| Benchmark exit status | 0 |
+
+```text
+PS> $env:PYTHONPATH = "."
+PS> python --version
+Python 3.12.10
+PS> python -m pip check
+No broken requirements found.
+PS> python -m scripts.partE_monitoring --check-only
+Model-free monitoring fixtures passed.
+PS> $LASTEXITCODE
+0
+PS> python -m scripts.partE_monitoring
+Separate HTTP validation, exception, exclusion and privacy checks passed.
+Production default: logs/predictions.jsonl. Benchmark used separate temporary storage.
+100 ETA + 100 cancellation requests, 200 successes, 0 errors, 200 records
+Flagged 16/100, gauge=16.00%
+Latency (ms) P50=6.376600 P95=6.847550 P99=7.501291
+First 20 measured records:
+{"timestamp":"2026-12-13T18:04:59.359731+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":49.80882012235955,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":22.492899995995685,"error":null}
+{"timestamp":"2026-12-13T18:04:59.369730+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.019326141801023853,"confidence_kind":"positive_class_probability","latency_ms":7.496699996409006,"error":null}
+{"timestamp":"2026-12-13T18:04:59.379144+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.98054665171463,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":7.955799999763258,"error":null}
+{"timestamp":"2026-12-13T18:04:59.387132+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":1,"confidence":0.19857425586703528,"confidence_kind":"positive_class_probability","latency_ms":6.9361000059871,"error":null}
+{"timestamp":"2026-12-13T18:04:59.394133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":57.48676031513543,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.241299997782335,"error":null}
+{"timestamp":"2026-12-13T18:04:59.401133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.011291289005811687,"confidence_kind":"positive_class_probability","latency_ms":6.114999996498227,"error":null}
+{"timestamp":"2026-12-13T18:04:59.409132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":37.644615589781836,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.215899993549101,"error":null}
+{"timestamp":"2026-12-13T18:04:59.416133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.007264876823507922,"confidence_kind":"positive_class_probability","latency_ms":6.373700001859106,"error":null}
+{"timestamp":"2026-12-13T18:04:59.424132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.29223800201177,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.612099998164922,"error":null}
+{"timestamp":"2026-12-13T18:04:59.431132+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":1,"confidence":0.5260867074807927,"confidence_kind":"positive_class_probability","latency_ms":5.967000004602596,"error":null}
+{"timestamp":"2026-12-13T18:04:59.438133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":50.72529940761406,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":5.935799999861047,"error":null}
+{"timestamp":"2026-12-13T18:04:59.445139+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.0107325808351469,"confidence_kind":"positive_class_probability","latency_ms":6.161400000564754,"error":null}
+{"timestamp":"2026-12-13T18:04:59.452133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":77.94744602385983,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.074999997508712,"error":null}
+{"timestamp":"2026-12-13T18:04:59.459133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.11567827026692619,"confidence_kind":"positive_class_probability","latency_ms":6.074000004446134,"error":null}
+{"timestamp":"2026-12-13T18:04:59.466132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":37.44654220160412,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.4830000046640635,"error":null}
+{"timestamp":"2026-12-13T18:04:59.474133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.05063662656101009,"confidence_kind":"positive_class_probability","latency_ms":6.547900004079565,"error":null}
+{"timestamp":"2026-12-13T18:04:59.481132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.982393437366824,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.3424000109080225,"error":null}
+{"timestamp":"2026-12-13T18:04:59.489132+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.0900920268644544,"confidence_kind":"positive_class_probability","latency_ms":6.500300005427562,"error":null}
+{"timestamp":"2026-12-13T18:04:59.496132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":54.457763714051524,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.228500002180226,"error":null}
+{"timestamp":"2026-12-13T18:04:59.503148+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.04818390291704047,"confidence_kind":"positive_class_probability","latency_ms":6.746500002918765,"error":null}
+PS> $LASTEXITCODE
+0
+```
+
+### API regression after monitoring integration
+
+All five parity checks and the controlled threshold boundary passed. Ten invalid checkouts returned 422. The three HTTP 200 support outcomes exercise routing and do not establish answer correctness.
+
+```text
+PS> $env:PYTHONPATH = "."
+PS> python tests/api_checks.py
+GET /: HTTP 200
+GET /health: HTTP 200
+GET /info: HTTP 200
+POST /predict/eta: HTTP 200
+POST /predict/cancel-risk: HTTP 200
+POST /predict/eta: HTTP 200
+POST /predict/cancel-risk: HTTP 200
+POST /predict/eta: HTTP 200
+POST /predict/cancel-risk: HTTP 200
+POST /predict/eta: HTTP 200
+POST /predict/cancel-risk: HTTP 200
+POST /predict/eta: HTTP 200
+POST /predict/cancel-risk: HTTP 200
+ test_index   offline_eta       api_eta  eta_difference  offline_probability  api_probability  probability_difference  flag_equal
+          0 49.8088201224 49.8088201224               0       0.019326141801   0.019326141801                       0        True
+          1 58.9805466517 58.9805466517               0       0.198574255867   0.198574255867                       0        True
+          2 57.4867603151 57.4867603151               0      0.0112912890058  0.0112912890058       8.67361737988e-18        True
+          3 37.6446155898 37.6446155898               0     0.00726487682351 0.00726487682351                       0        True
+          4  58.292238002  58.292238002               0       0.526086707481   0.526086707481       2.22044604925e-16        True
+Maximum absolute ETA difference: 0.0
+Maximum absolute probability difference: 2.220446049250313e-16
+Supplemental inclusive-threshold boundary check (controlled probability):
+POST /predict/cancel-risk: HTTP 200
+/predict/eta, items=0: HTTP 422
+/predict/eta, unsupported weather: HTTP 422
+/predict/eta, null weather: HTTP 422
+/predict/eta, missing weather: HTTP 422
+/predict/eta, target field: HTTP 422
+/predict/cancel-risk, items=0: HTTP 422
+/predict/cancel-risk, unsupported weather: HTTP 422
+/predict/cancel-risk, null weather: HTTP 422
+/predict/cancel-risk, missing weather: HTTP 422
+/predict/cancel-risk, target field: HTTP 422
+[Three local weight-loading progress bars omitted; observed completion 290/290, 103/103, 105/105.]
+POST /support/ask: HTTP 200
+Support outcome: generated
+POST /support/ask: HTTP 200
+Support outcome: input_block
+Supplemental simulated missing security-classifier cache:
+POST /support/ask: HTTP 200
+Support outcome: resource_unavailable
+Part E Task 1 API checks passed.
+PS> $LASTEXITCODE
+0
+```
+
+### Updated Docker image
+
+The CLI was installed but the WSL 2 engine was stopped. The first build exited 1. Starting the per-user Docker Desktop installation restored the server without reinstalling, changing dependencies or using the fallback.
+
+```text
+=== C. INITIAL DOCKER CONNECTION FAILURE (student terminal excerpt) ===
+Docker CLI was present, context desktop-linux, but docker version had no Server section.
+docker build -t zomato-order-intelligence:local .
+ERROR: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.
+$LASTEXITCODE
+1
+The initial run/logs/ps commands also failed because the engine was unavailable; the attempted health call could not connect. The default Program Files executable path did not exist. No Dockerfile or dependency error was established. No reinstall was needed.
+```
+
+```text
+=== D. ENGINE RECOVERY AND UPDATED DOCKER BUILD/SMOKE TEST ===
+PS> (Get-Command docker).Source
+%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin\docker.exe
+PS> Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+>>     Where-Object { $_.DisplayName -like "*Docker*" } |
+>>     Select-Object DisplayName, DisplayVersion, InstallLocation
+
+DisplayName    DisplayVersion InstallLocation
+-----------    -------------- ---------------
+Docker Desktop 4.89.0         %LOCALAPPDATA%\Programs\DockerDesktop
+
+
+PS> Get-Process *docker* -ErrorAction SilentlyContinue
+PS> wsl --list --verbose
+  NAME              STATE           VERSION
+* docker-desktop    Stopped         2
+PS> Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"
+PS> docker version
+Client:
+ Version:           29.7.2
+ API version:       1.55
+ Go version:        go1.26.5
+ Git commit:        a7dcaa6
+ Built:             Wed Aug  5 18:31:33 2026
+ OS/Arch:           windows/amd64
+ Context:           desktop-linux
+
+Server: Docker Desktop 4.89.0 (238018)
+ Engine:
+  Version:          29.7.2
+  API version:      1.55 (minimum version 1.40)
+  Go version:       go1.26.5
+  Git commit:       6a43e3d
+  Built:            Wed Aug  5 18:28:36 2026
+  OS/Arch:          linux/amd64
+  Experimental:     false
+ containerd:
+  Version:          v2.3.3
+  GitCommit:        aad11006b869517fcd3009450b6f82da282e1a9b
+ runc:
+  Version:          1.4.3
+  GitCommit:        v1.4.3-0-gbb14dabe
+ docker-init:
+  Version:          0.19.0
+  GitCommit:        de40ad0
+PS> wsl --list --verbose
+  NAME              STATE           VERSION
+* docker-desktop    Running         2
+PS> docker build -t zomato-order-intelligence:local .
+[+] Building 4.3s (17/17) FINISHED                                                                                                            docker:desktop-linux
+ => [internal] load build definition from Dockerfile                                                                                                          0.0s
+ => => transferring dockerfile: 505B                                                                                                                          0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                           2.2s
+ => [auth] library/python:pull token for registry-1.docker.io                                                                                                 0.0s
+ => [internal] load .dockerignore                                                                                                                             0.0s
+ => => transferring context: 541B                                                                                                                             0.0s
+ => [ 1/11] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                   0.1s
+ => => resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                     0.0s
+ => [internal] load build context                                                                                                                             0.0s
+ => => transferring context: 15.87kB                                                                                                                          0.0s
+ => CACHED [ 2/11] WORKDIR /app                                                                                                                               0.0s
+ => CACHED [ 3/11] COPY requirements.txt .                                                                                                                    0.0s
+ => CACHED [ 4/11] RUN python -m pip install --no-cache-dir -r requirements.txt                                                                               0.0s
+ => [ 5/11] COPY app/ app/                                                                                                                                    0.1s
+ => [ 6/11] COPY mlops/monitoring.py mlops/monitoring.py                                                                                                      0.1s
+ => [ 7/11] COPY src/ src/                                                                                                                                    0.1s
+ => [ 8/11] COPY guardrails/ guardrails/                                                                                                                      0.1s
+ => [ 9/11] COPY models/ models/                                                                                                                              0.1s
+ => [10/11] COPY data/ data/                                                                                                                                  0.1s
+ => [11/11] COPY prompts/ prompts/                                                                                                                            0.1s
+ => exporting to image                                                                                                                                        1.2s
+ => => exporting layers                                                                                                                                       0.8s
+ => => exporting manifest sha256:2ec0d854960a919b6d178a575d558998ea999e888595521e734d9db9e320744f                                                             0.0s
+ => => exporting config sha256:f33d47a6b25dae7f74089d319d4d28536256b0579d0f0e2748bc3212e0723dfa                                                               0.0s
+ => => exporting attestation manifest sha256:320bc8e4710375b9f9d24485b200556965cc91c27c43c762844f25344b76eec8                                                 0.0s
+ => => exporting manifest list sha256:c7c67df7f8f02adb2a77304cb46e41fa537a956b08b41974eac99fad1e9f5c62                                                        0.0s
+ => => naming to docker.io/library/zomato-order-intelligence:local                                                                                            0.0s
+ => => unpacking to docker.io/library/zomato-order-intelligence:local                                                                                         0.2s
+
+[Local Docker Desktop build-dashboard link omitted]
+PS> $LASTEXITCODE
+0
+PS> docker run --rm -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelligence:local
+67082d87b3a8d129ff5ec9e4a828bc84145abd9e93f6905fc96aee8a56e33259
+PS> docker logs zomato-api
+INFO:     Started server process [1]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+PS> docker ps --filter "name=zomato-api"
+CONTAINER ID   IMAGE                             COMMAND                  CREATED         STATUS         PORTS                      NAMES
+67082d87b3a8   zomato-order-intelligence:local   "python -m uvicorn a…"   9 seconds ago   Up 7 seconds   127.0.0.1:8000->8000/tcp   zomato-api
+PS> Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
+{"status":"ok"}
+PS> $body = @{
+>>     restaurant_id = 1
+>>     order_ts = "2026-03-01 12:00"
+>>     city = "Pune"
+>>     items = 2
+>>     order_value_inr = 400.0
+>>     distance_km = 3.5
+>>     rider_load = 1
+>>     weather = "clear"
+>>     payment_mode = "upi"
+>>     promo_used = 0
+>> } | ConvertTo-Json
+PS> Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/eta" -ContentType "application/json" -Body $body | ConvertTo-Json -Compress
+{"eta_minutes":48.479846627694684,"model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189"}
+PS> Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/cancel-risk" -ContentType "application/json" -Body $body | ConvertTo-Json -Compress
+{"cancel_probability":0.01686109964128137,"flag":0,"threshold":0.13,"model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0"}
+PS> docker exec zomato-api cat /app/logs/predictions.jsonl
+{"timestamp":"2026-12-13T18:20:18.835067+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":48.479846627694684,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":21.00183999999672,"error":null}
+{"timestamp":"2026-12-13T18:20:24.754411+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.01686109964128137,"confidence_kind":"positive_class_probability","latency_ms":10.243828000000121,"error":null}
+PS> docker exec zomato-api python -m pip check
+No broken requirements found.
+PS> docker stop zomato-api
+zomato-api
+PS> docker ps -a --filter "name=zomato-api"
+CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
+PS> docker image ls zomato-order-intelligence:local
+                                                                                                                                               i Info →   U  In Use
+IMAGE                             ID             DISK USAGE   CONTENT SIZE   EXTRA
+zomato-order-intelligence:local   c7c67df7f8f0       3.25GB          833MB
+```
+
+The updated build completed 17/17 steps in 4.3 seconds with cached dependencies. Health, both predictions, two error-free log records and pip check passed. Stopping the disposable container removed it and left the image available. The listing reports 3.25 GB disk usage and 833 MB content size. Support inference was not exercised in this image.
+
+## Part E Task 5 — Drift detection
+
+```text
+PS> python -m mlops.drift
+Fixtures and shift checks passed. Seed 42, +4 km, 414 relabelled, 598/2392 heavy rain.
+| Category   |   Train |   Train share |   Test |   Test share |   Shifted |   Shifted share |
+|:-----------|--------:|--------------:|-------:|-------------:|----------:|----------------:|
+| clear      |    6566 |    0.68624582 |   1670 |   0.69816054 |      1353 |      0.56563545 |
+| rain       |    2053 |    0.21456940 |    492 |   0.20568562 |       400 |      0.16722408 |
+| heavy_rain |     756 |    0.07901338 |    184 |   0.07692308 |       598 |      0.25000000 |
+| missing    |     193 |    0.02017140 |     46 |   0.01923077 |        41 |      0.01714047 |
+
+Training versus original
+| Feature         | Model input         |   Reference observed |   Actual observed |   Bins | KS                   | p                  |             PSI | Decision   |
+|:----------------|:--------------------|---------------------:|------------------:|-------:|:---------------------|:-------------------|----------------:|:-----------|
+| items           | Yes                 |                 9568 |              2392 |      6 | 0.008047658862876254 | 0.9996196957539176 | 0.0008927497324 | No drift   |
+| order_value_inr | Yes                 |                 9568 |              2392 |     10 | 0.013273411371237458 | 0.8861135851211139 | 0.001770640674  | No drift   |
+| distance_km     | Yes                 |                 9180 |              2301 |     10 | 0.014176842691299322 | 0.847073375807622  | 0.00254306951   | No drift   |
+| prep_time_min   | Not a model feature |                 9282 |              2318 |     10 | 0.014360506265292339 | 0.832381302490443  | 0.002466266592  | No drift   |
+| rider_load      | Yes                 |                 9287 |              2314 |      5 | 0.004768656924080175 | 0.999999999992189  | 0.0006638563412 | No drift   |
+| promo_used      | Yes                 |                 9568 |              2392 |      1 | 0.008047658862876254 | 0.9996196957539176 | 0               | No drift   |
+| weather         | Yes                 |                 9375 |              2346 |      4 | N/A                  | N/A                | 0.000681697856  | No drift   |
+
+Training versus shifted
+| Feature         | Model input         |   Reference observed |   Actual observed |   Bins | KS                   | p                  |             PSI | Decision          |
+|:----------------|:--------------------|---------------------:|------------------:|-------:|:---------------------|:-------------------|----------------:|:------------------|
+| items           | Yes                 |                 9568 |              2392 |      6 | 0.008047658862876254 | 0.9996196957539176 | 0.0008927497324 | No drift          |
+| order_value_inr | Yes                 |                 9568 |              2392 |     10 | 0.013273411371237458 | 0.8861135851211139 | 0.001770640674  | No drift          |
+| distance_km     | Yes                 |                 9180 |              2301 |     10 | 0.6178446143052324   | 3.41e-321          | 4.903582706     | Significant drift |
+| prep_time_min   | Not a model feature |                 9282 |              2318 |     10 | 0.014360506265292339 | 0.832381302490443  | 0.002466266592  | No drift          |
+| rider_load      | Yes                 |                 9287 |              2314 |      5 | 0.004768656924080175 | 0.999999999992189  | 0.0006638563412 | No drift          |
+| promo_used      | Yes                 |                 9568 |              2392 |      1 | 0.008047658862876254 | 0.9996196957539176 | 0               | No drift          |
+| weather         | Yes                 |                 9375 |              2351 |      4 | N/A                  | N/A                | 0.2325588043    | Significant drift |
+Both drift acceptance checks passed.
+PS> $LASTEXITCODE
+0
+```
+
+## Part E Task 6 — Responsible AI
+
+```text
+PS> python -m mlops.responsible_ai
+Privacy inventory matched 38 fields across 8 generated files.
+Fairness and oversight fixtures passed.
+| City      |   Orders |   Positives |   TP |   FP |   TN |   FN |   Selection |        TPR |        FPR |   Precision |
+|:----------|---------:|------------:|-----:|-----:|-----:|-----:|------------:|-----------:|-----------:|------------:|
+| Bengaluru |      518 |          33 |   14 |   52 |  433 |   19 |  0.12741313 | 0.42424242 | 0.10721649 |  0.21212121 |
+| Delhi     |      450 |          25 |   11 |   38 |  387 |   14 |  0.10888889 | 0.44000000 | 0.08941176 |  0.22448980 |
+| Hyderabad |      426 |          29 |   18 |   36 |  361 |   11 |  0.12676056 | 0.62068966 | 0.09068010 |  0.33333333 |
+| Mumbai    |      525 |          29 |   18 |   69 |  427 |   11 |  0.16571429 | 0.62068966 | 0.13911290 |  0.20689655 |
+| Pune      |      473 |          41 |   20 |   37 |  395 |   21 |  0.12050740 | 0.48780488 | 0.08564815 |  0.35087719 |
+|   Demographic parity difference |   Equal opportunity difference |   Selection ratio | Ratio below 0.80   |
+|--------------------------------:|-------------------------------:|------------------:|:-------------------|
+|                      0.05682540 |                     0.19644723 |        0.65708812 | True               |
+| Interval     | Action       |   Orders |     Per 1000 |   Positives |       Rate |   Error INR |   Error INR/1000 |
+|:-------------|:-------------|---------:|-------------:|------------:|-----------:|------------:|-----------------:|
+| [0, 0.13)    | No action    |     2079 | 869.14715719 |          76 | 0.03655604 |        9120 |    3812.70903010 |
+| [0.13, 0.20) | Confirmation |      152 |  63.54515050 |          22 | 0.14473684 |        1950 |     815.21739130 |
+| [0.20, 1]    | Human call   |      161 |  67.30769231 |          59 | 0.36645963 |        1530 |     639.63210702 |
+Reconciled 2392 orders, 157 positives, 313 flags and INR 12600 binary error cost.
+PS> $LASTEXITCODE
+0
+```
+
+The numerical checks passed. The selection ratio triggered the disparity screen and requires investigation.
+
+## Part E Task 7 — Version control and reproduction
+
+At main checkpoint `8df6157`, review of `git log main --format="%as|%s"` found 42 meaningful commits across 11 qualifying author dates (3–13 December 2026). The shortest subject had six words. This meets the 12-commit, eight-day and five-word minima. Final commits, remote publication and the [fresh-clone audit](../README.md) remain pending.
