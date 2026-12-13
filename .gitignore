@@ -21,6 +21,7 @@ __pycache__/
 .vscode/
 
 # Local application runtime data
+/_local/
 chroma_store/
 .cache/huggingface/
 .huggingface/

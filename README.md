@@ -17,7 +17,7 @@ Its objectives are to:
 - explore customer, restaurant, and support-use cases; and
 - document deployment, monitoring, and responsible-AI considerations.
 
-## Planned Project Parts
+## Project parts
 
 | Part | Focus |
 | --- | --- |
@@ -32,23 +32,60 @@ Its objectives are to:
 - Python 3.12.10
 - Windows, PowerShell, VS Code, and a local `.venv` environment
 
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `data/` | Original generator, eight synthetic outputs, Part A splits and evaluation inputs |
+| `src/`, `scripts/` | Reusable analysis and feature code, runnable workflows for Parts A–E |
+| `models/`, `experiments/` | Frozen predictors, neural checkpoint, thresholds and ETA experiment log |
+| `app/`, `guardrails/`, `prompts/` | FastAPI, local retrieval and generation, safety checks and prompt templates |
+| `mlops/`, `tests/` | Release gates, monitoring, drift and responsible AI analysis, API regression checks |
+| `reports/`, `docs/` | Markdown evidence, verification log, model cards, decisions and risks |
+| `Dockerfile`, `.dockerignore`, `requirements.txt` | Selective CPU serving image and pinned Python environment |
+| `logs/`, `chroma_store/` | Runtime prediction log and rebuildable local index, excluded from Git |
+
+## Reproduction order
+
+Use Git, Windows PowerShell, Python 3.12.10 and a CPU. Use a new checkout for reproduction because generation and training replace files. The repository contains the saved models and data. No private project files, paid service or hosted dashboard are needed. Internet access is needed for the first package and model downloads and Docker build. Use Docker Desktop with its Linux engine for the container check.
+
+1. Run the environment setup below from the repository root. Keep the environment activated, set `PYTHONPATH=.` and leave assertions enabled. Check each exit code before continuing.
+2. For the submitted candidate, **before regenerating files**, cache the three public models under Part D, build the policy index, then follow Part E's API, release, monitoring, drift, responsible AI and Docker commands. Start Uvicorn separately for interactive use and stop it before binding the Docker port.
+3. For the full experiment replay in a disposable checkout, run setup, generation and Part A, then Parts B, C and D in document order. After comparing artifact hashes, repeat Part E only against the authenticated candidate. Do not weaken hash checks to accept different serialized bytes. Preserve the original reports for comparison.
+
+The frozen Windows training CSV uses CRLF. Part B validates its file bytes, including line endings. A Git checkout with LF can contain identical values yet fail that check. Use the Windows clone procedure below. Report writers may also stop if newly generated evidence differs from a reviewed section. Investigate any difference before replacing an interpretation.
+
+### Environment setup
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+$env:PYTHONPATH = "."
+python --version
+python -m pip install -r requirements.txt
+python -m pip check
+New-Item -ItemType Directory -Force -Path _local | Out-Null
+Get-FileHash data/train.csv -Algorithm SHA256
+```
+
+Expected checkpoints are an active local interpreter, Python 3.12.10 on the reference machine, successful pinned installation and no broken requirements. The empty ignored scratch directory is needed for the judge's resumable checkpoints. No pre-existing scratch files are required. Training SHA-256 should be `6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411`.
+
 ## Data Foundation
 
 All project data is synthetic and is generated deterministically by `data/generate_data.py` with its fixed seed of `2026`. The raw `orders.csv` file is deliberately dirty so that Part A can demonstrate cleaning and audit controls. It must not be treated as a cleaned modelling dataset.
 
 ### Reproducing Part A
 
-Run these commands from the repository root. They create the Windows virtual environment, install the pinned dependencies, regenerate the deterministic source data and reproduce all four Part A processed CSV files and both reports.
+After setup, run these commands from the repository root in the experiment replay checkout.
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe data\generate_data.py
 .\.venv\Scripts\python.exe -m scripts.partA_clean_and_audit
 ```
 
-The requirements file adds the official PyTorch CPU wheel index alongside PyPI so pip can resolve `torch==2.15.0+cpu`. The CPU build was verified in the existing Windows environment. Fresh-clone and Linux/Docker installation checks remain pending.
+The requirements file adds the official PyTorch CPU wheel index alongside PyPI so pip can resolve `torch==2.15.0+cpu`. The CPU build was verified on Windows and in the earlier Linux AMD64 image. The updated image passed a cached rebuild. Final fresh-clone reproduction remains pending.
+
+The generator reports 12,400 raw orders. The Part A runner reports 11,960 cleaned orders and the 9,568/2,392 split.
 
 The generator needs NumPy and pandas and writes its outputs into `data/`. Do not modify the original generator: it is deterministic and forms the reproducible source of all project data.
 
@@ -165,6 +202,17 @@ The runner reproduces segmentation, PCA and abnormal-basket evaluation, then eva
 
 ## Part D — Ticket triage
 
+Cache these free public weights once while online. Each download should finish with a local snapshot path. The three local models run on CPU without a stub. Public upstream model revisions can change, so compare measured outputs with the committed report.
+
+```powershell
+hf download Qwen/Qwen2.5-0.5B-Instruct
+hf download sentence-transformers/all-MiniLM-L6-v2
+hf download cross-encoder/ms-marco-MiniLM-L6-v2
+python -m scripts.partD_triage
+```
+
+For frozen serving setup, run only the three downloads and the index builder below. The original triage evaluation reported 67/100 correct zero-shot and 85/100 few-shot, with zero invalid responses.
+
 Task 1 was verified on Windows with the locally cached `Qwen/Qwen2.5-0.5B-Instruct` model in float32 on CPU, using Python 3.12.10, PyTorch 2.15.0+cpu and Transformers 5.27.0. From the repository root in the activated environment, run `python -m scripts.partD_triage` to evaluate both prompts on the same 100 tickets.
 
 ### Rebuilding the policy index
@@ -246,7 +294,15 @@ TestClient starts the application in-process. For manual exploration, run `pytho
 
 ### Docker packaging
 
-Docker verification passed on Docker Desktop 4.89.0 with Linux AMD64 and Docker Engine 29.7.2. The image built successfully in 469.5 seconds, the application completed startup, and the container returned {"status":"ok"} from /health. The container's pip check passed, PyTorch reported 2.15.0+cpu with no CUDA build, and XGBoost 3.4.1 imported successfully. Actual build, run, health and cleanup evidence is recorded in docs/verification_log.md. From the repository root, check `docker --version` and `docker version` first. Proceed when the Linux engine returns a Server section. The reproduction command uses --rm for automatic cleanup. The measured run used explicit removal. The build needs access to the base image and package registries and uses the pinned CPU PyTorch build.
+Docker verification passed on Docker Desktop 4.89.0 with Linux AMD64 and Docker Engine 29.7.2. The image built successfully in 469.5 seconds, the application completed startup, and the container returned {"status":"ok"} from /health. The container's pip check passed, PyTorch reported 2.15.0+cpu with no CUDA build, and XGBoost 3.4.1 imported successfully. Actual build, run, health and cleanup evidence is recorded in docs/verification_log.md. From the repository root, check `docker --version` and `docker version` first. Proceed when the Linux engine returns a Server section. The reproduction command uses --rm for automatic cleanup. The original Task 2 run used explicit removal. The build needs access to the base image and package registries and uses the pinned CPU PyTorch build.
+
+The updated build finished 17/17 steps in 4.3 seconds using a cached installation layer. This does not verify a fresh dependency install. If the Linux engine is stopped on the reference Windows per-user installation, run `Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"` and wait until `docker version` shows the server. If Docker is genuinely unavailable, follow the documented local fallback.
+
+```powershell
+docker version
+```
+
+With the server available, build and start the service.
 
 ```powershell
 docker build -t zomato-order-intelligence:local .
@@ -254,12 +310,21 @@ docker run --rm -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelli
 docker logs zomato-api
 ```
 
-After startup, verify the loopback-only service and stop it:
+Wait for “Application startup complete” in the logs. Then check health, both predictions and the two records before stopping the container.
 
 ```powershell
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
+$body = @{restaurant_id=1; order_ts="2026-03-01 12:00"; city="Pune"; items=2; order_value_inr=400.0; distance_km=3.5; rider_load=1; weather="clear"; payment_mode="upi"; promo_used=0} | ConvertTo-Json
+foreach ($route in "eta","cancel-risk") {
+    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/$route" -ContentType "application/json" -Body $body | ConvertTo-Json -Compress
+}
+docker exec zomato-api cat /app/logs/predictions.jsonl
+docker exec zomato-api python -m pip check
 docker stop zomato-api
+docker ps -a --filter "name=zomato-api"
 ```
+
+The updated smoke test returned healthy status, ETA 48.479846627694684 minutes and cancellation probability 0.01686109964128137 (flag 0 at 0.13). Both events had null errors. Dependency integrity and cleanup passed. The container listing was empty and the image remained available. Container support inference was not tested.
 
 The image excludes the local Chroma store and downloaded Hugging Face weights. Support requests may receive the resource-unavailable refusal. For local execution use the Uvicorn command above. The [verification log](docs/verification_log.md) includes the conditional Docker-unavailable procedure.
 
@@ -281,6 +346,52 @@ All 36 model-free checks passed (exit 0). The frozen Part B candidate passed all
 
 The runner checks specific artifact hashes, split counts and reference metrics. A newly trained candidate requires a reviewed update to those checks.
 
+### Structured monitoring, drift and responsible AI
+
+Run in the activated environment with the original split. The following results come from student execution on the reference environment.
+
+```powershell
+python -m scripts.partE_monitoring --check-only
+python -m scripts.partE_monitoring
+python tests/api_checks.py
+python -m mlops.drift
+python -m mlops.responsible_ai
+```
+
+| Command or stage | Reference result or expected output |
+|---|---|
+| Part B ETA | FINAL Lasso RMSE 5.576768 minutes and verified reload |
+| Part B cancellation | Logistic AP 0.33446011 with threshold 0.13 and matching flags |
+| Part B neural training | Best epoch 10, stopped at epoch 18 on the reference run |
+| Neural comparison | Logistic regression had higher AP and lower error cost |
+| Part C | K=3 and item-based RMSE 1.00545019 |
+| Part D index | 18 policies, normalized 384-dimensional embeddings |
+| Retrieval, RAG, guardrails and judge fixture commands | Each reports its checks passed on the previous run |
+| Full Part D evaluations | Reranking Hit Rate@3 87.50%, 20/24 gate decisions correct, combined guard recall 60%, judge accuracy mean 3.6875/5 |
+| Monitoring fixtures | Passed, including empty and rolling windows, errors and field restrictions |
+| Monitoring benchmark | 200 successful requests, zero errors, 16% gauge, 20 samples. P50 6.376600 ms, P95 6.847550 ms, P99 7.501291 ms |
+| API regression | All five flags matched, ten invalid checkouts returned 422 and injection was blocked. Exit 0 |
+| Drift | No significant original drift. Shifted distance PSI 4.903582706 and weather PSI 0.2325588043 |
+| Responsible AI | Five cities, selection ratio 0.65708812 flagged below 0.80, privacy inventory 38/38 |
+| Proposed oversight per 1,000 | Below 0.13 no action 869.14715719, from 0.13 to below 0.20 confirmation 63.54515050, from 0.20 human call 67.30769231 |
+
+The default single-worker service writes prediction metadata and outputs to ignored `logs/predictions.jsonl`. It excludes request bodies, identifiers and conversations. The separate API suite writes to this default log. The benchmark isolates traffic and prints sample lines before temporary cleanup. See the [Part E report](reports/partE_serving_and_responsible_ai.md), [ETA card](docs/model_card_eta.md), [cancellation card](docs/model_card_cancel_risk.md) and [decisions](docs/decisions.md). Synthetic performance and the limited human grading comparison do not establish real-world reliability.
+
+### Final fresh-clone verification
+
+After the reviewed changes reach main, start from a separate parent directory. Git will create a new unique folder. Compare the printed HEAD with the submitted commit before following the reproduction order above.
+
+```powershell
+$destination = "zomato-check-" + [guid]::NewGuid().ToString("N")
+git clone -c core.autocrlf=true --branch main --single-branch https://github.com/prempatil1/Zomato-Order-Intelligence-Platform.git $destination
+if ($LASTEXITCODE -ne 0) { throw "Clone failed" }
+Set-Location -LiteralPath $destination
+git log -1 --oneline
+git status --short --branch
+```
+
+Expect a clean main checkout. Finish with `git status --short` and `git diff --stat` to inspect regenerated files. Record any differences and actual verification evidence before submission. The final clone check remains pending.
+
 ## Status
 
-**Parts A, B, C and D have been implemented and locally evaluated.** Part E remains under development.
+**All five parts are implemented, with local numerical verification through E6.** The E7 history and README review is complete. Student interpretation review, final publication, fresh-clone reproduction and submission audit remain pending.
