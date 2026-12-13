@@ -263,6 +263,24 @@ docker stop zomato-api
 
 The image excludes the local Chroma store and downloaded Hugging Face weights. Support requests may receive the resource-unavailable refusal. For local execution use the Uvicorn command above. The [verification log](docs/verification_log.md) includes the conditional Docker-unavailable procedure.
 
+### Release gates
+
+From the repository root in the activated environment, check training data quality, held-out model performance and prediction validity. Run the optional model-free checks, evaluate the frozen candidate, then simulate a constant `items` column in memory.
+
+```powershell
+$env:PYTHONPATH = "."
+python -m mlops.pipeline_gates --check-only
+$LASTEXITCODE
+python -m mlops.pipeline_gates
+$LASTEXITCODE
+python -m mlops.pipeline_gates --simulate-failure
+$LASTEXITCODE
+```
+
+All 36 model-free checks passed (exit 0). The frozen Part B candidate passed all three release gates (exit 0). ETA test RMSE improved by 62.19043884% over the training-mean baseline. Cancellation average precision reached 0.3344601125, above the required 0.1312709030. The deliberate constant-`items` experiment blocked release and skipped both dependent gates (exit 1). The [verification log](docs/verification_log.md) records the output and reasons.
+
+The runner checks specific artifact hashes, split counts and reference metrics. A newly trained candidate requires a reviewed update to those checks.
+
 ## Status
 
 **Parts A, B, C and D have been implemented and locally evaluated.** Part E remains under development.

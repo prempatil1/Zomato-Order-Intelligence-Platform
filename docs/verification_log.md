@@ -281,3 +281,156 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
 ```
 
 Stop the local server with Ctrl+C in the first terminal.
+
+## Part E Task 3 — Release gates
+
+The student ran the following commands from the repository root in the activated PowerShell environment. The transcripts include each observed process status.
+
+### Supplemental checks
+
+All 36 fixtures passed. They exercise individual checks without evaluating the held-out models or deciding release.
+
+~~~text
+$env:PYTHONPATH = "."
+python -m mlops.pipeline_gates --check-only
+
+Model-free checks only (no release decision): PASS
+  PASS | binary target
+  PASS | reject third class
+  PASS | reject missing label
+  PASS | reject absent positive class
+  PASS | missing target column
+  PASS | below 5%
+  PASS | exactly 5%
+  PASS | constant raw
+  PASS | entirely missing
+  PASS | valid sparse
+  PASS | wrong width
+  PASS | transformed nan
+  PASS | transformed inf
+  PASS | constant sparse column
+  PASS | exactly 30% improvement
+  PASS | insufficient improvement
+  PASS | zero baseline
+  PASS | exactly twice prevalence
+  PASS | insufficient AP
+  PASS | invalid score nan
+  PASS | invalid score inf
+  PASS | invalid score -inf
+  PASS | invalid score -0.01
+  PASS | invalid score 1.01
+  PASS | wrong score shape
+  PASS | inclusive threshold
+  PASS | reject incorrect flags [0, 2]
+  PASS | reject incorrect flags [0, 0]
+  PASS | reject incorrect flags [0, nan]
+  PASS | reject incorrect flags [0.0, 1.0]
+  PASS | reject incorrect flags [0]
+  PASS | reject ETA 0
+  PASS | reject ETA -1
+  PASS | reject ETA nan
+  PASS | reject ETA inf
+  PASS | reject ETA -inf
+
+$LASTEXITCODE
+0
+~~~
+
+### Normal release verification
+
+Both frozen pipelines met the data, performance and output requirements using the default 5% minority minimum. The pandas deprecation warning did not prevent reconciliation with the FINAL experiment record. Only the absolute path prefix has been omitted from the warning.
+
+~~~text
+python -m mlops.pipeline_gates
+Trusted Lasso and LogisticRegression loaded, matching embedded counts for 240 restaurants and 9568 orders
+
+Data quality: PASS
+  PASS | train rows=9568, missing required columns=[]
+  PASS | train cancelled requires both 0 and 1, missing=0, outside domain=0
+  PASS | train class 0=8942, class 1=626, expected=(8942, 626)
+  PASS | train missing, non-finite or non-positive ETA targets=0
+  PASS | minority count=626, share=6.54264214%, required >= 5.00000000% (minimum must be in (0, 0.5])
+  PASS | raw inputs=10, expected=10 in checkout order, source=['restaurant_id', 'order_ts', 'city', 'items', 'order_value_inr', 'distance_km', 'rider_load', 'weather', 'payment_mode', 'promo_used']
+  PASS | raw constant or entirely missing features=[]
+  PASS | ETA engineered columns=19, expected=19, fitted name order matches=True
+  PASS | ETA engineered constant or entirely missing features=[]
+  PASS | ETA transformed shape=(9568, 30), expected=(9568, 30), estimator inputs=30, expected=30
+  PASS | ETA transformed names in Part B order
+  PASS | ETA after preprocessing missing=0, non-finite=0
+  PASS | ETA transformed constant or entirely missing features=[]
+  PASS | Cancellation engineered columns=19, expected=19, fitted name order matches=True
+  PASS | Cancellation engineered constant or entirely missing features=[]
+  PASS | Cancellation transformed shape=(9568, 30), expected=(9568, 30), estimator inputs=30, expected=30
+  PASS | Cancellation transformed names in Part B order
+  PASS | Cancellation after preprocessing missing=0, non-finite=0
+  PASS | Cancellation transformed constant or entirely missing features=[]
+mlops/pipeline_gates.py:218: Pandas4Warning: The 'float_precision' argument is deprecated. Use the default float precision instead.
+  log = pd.read_csv("experiments/experiment_log.csv", float_precision="round_trip")
+
+Model performance: PASS
+  PASS | test rows=2392, missing required columns=[]
+  PASS | test cancelled requires both 0 and 1, missing=0, outside domain=0
+  PASS | test class 0=2235, class 1=157, expected=(2235, 157)
+  PASS | test missing, non-finite or non-positive ETA targets=0
+  PASS | P(cancelled=1) shape=(2392,), expected=(2392,), NaN=0, infinite=0, outside [0, 1]=0
+  PASS | ETA test RMSE (minutes): baseline=14.7496240852, model=5.5767681390, maximum=10.3247368596, improvement=62.19043884%, required >= 30%
+  PASS | Part B ETA report expects baseline 14.749624 and Lasso 5.576768139
+  PASS | FINAL Lasso RMSE=5.57676813895309, observed=5.57676813895309, tolerance=1e-10
+  PASS | PR-AUC (average_precision_score)=0.3344601125, minimum=2 x 0.0656354515 = 0.1312709030
+  PASS | test positives=157/2392, rate=0.0656354515, Part B cancellation report expects held-out AP 0.33446011
+
+Prediction outputs: PASS
+  PASS | ETA count=2392, shape=(2392,), expected=(2392,), min=22.23146110, max=137.31464830, non-positive=0, non-finite=0
+  PASS | flags shape=(2392,), expected=(2392,), integer=True, class 0=2079, class 1=313, unexpected=0
+  PASS | flags must equal valid P(cancelled=1) >= saved threshold 0.13
+Release: PASS
+
+$LASTEXITCODE
+0
+~~~
+
+### Deliberate failure
+
+The same variation checks detected constant `items` in the training copy. Blocking this candidate was the intended outcome. The dependent gates were skipped before test inference.
+
+~~~text
+python -m mlops.pipeline_gates --simulate-failure
+Trusted Lasso and LogisticRegression loaded, matching embedded counts for 240 restaurants and 9568 orders
+DELIBERATE FAILURE: set items=1 throughout an in-memory training copy
+
+Data quality: FAIL
+  PASS | train rows=9568, missing required columns=[]
+  PASS | train cancelled requires both 0 and 1, missing=0, outside domain=0
+  PASS | train class 0=8942, class 1=626, expected=(8942, 626)
+  PASS | train missing, non-finite or non-positive ETA targets=0
+  PASS | minority count=626, share=6.54264214%, required >= 5.00000000% (minimum must be in (0, 0.5])
+  PASS | raw inputs=10, expected=10 in checkout order, source=['restaurant_id', 'order_ts', 'city', 'items', 'order_value_inr', 'distance_km', 'rider_load', 'weather', 'payment_mode', 'promo_used']
+  FAIL | raw constant or entirely missing features=['items']
+  PASS | ETA engineered columns=19, expected=19, fitted name order matches=True
+  FAIL | ETA engineered constant or entirely missing features=['items']
+  PASS | ETA transformed shape=(9568, 30), expected=(9568, 30), estimator inputs=30, expected=30
+  PASS | ETA transformed names in Part B order
+  PASS | ETA after preprocessing missing=0, non-finite=0
+  FAIL | ETA transformed constant or entirely missing features=['numeric__items']
+  PASS | Cancellation engineered columns=19, expected=19, fitted name order matches=True
+  FAIL | Cancellation engineered constant or entirely missing features=['items']
+  PASS | Cancellation transformed shape=(9568, 30), expected=(9568, 30), estimator inputs=30, expected=30
+  PASS | Cancellation transformed names in Part B order
+  PASS | Cancellation after preprocessing missing=0, non-finite=0
+  FAIL | Cancellation transformed constant or entirely missing features=['numeric__items']
+Model performance and Prediction outputs: SKIPPED because data quality failed
+Release: BLOCKED
+
+$LASTEXITCODE
+1
+~~~
+
+### Verification summary
+
+| Procedure | Actual outcome | Observed exit code |
+|---|---|---:|
+| Supplemental model-free fixtures | 36/36 checks passed | 0 |
+| Normal release verification | All three gates passed; release PASS | 0 |
+| Deliberate failure | Constant items detected; dependent gates skipped; release BLOCKED | 1 |
+
+The runner reserves exit code 2 for unexpected execution failures and invalid CLI arguments. These runs did not exercise that status.

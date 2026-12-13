@@ -245,3 +245,176 @@ Future changes to imported serving modules or required runtime resources must al
 The current task demonstrates reproducible packaging instructions, successful Linux application startup and the required health response. Additional release gates, monitoring, drift detection and responsible AI checks remain separate tasks.
 
 **AI-use disclosure:** AI assisted with packaging implementation, source review and drafting this interpretation from actual student-executed Docker commands and outputs. No additional Docker build, prediction or support results were fabricated. The interpretation remains subject to student review and understanding.
+
+## Task 3 — Release gates
+
+The release check evaluates the frozen Part B candidate before deployment. It verifies both pipeline hashes before deserializing their bytes, checks the embedded training frequencies and reads the saved cancellation rule. It uses the original Part A split without fitting, tuning or publishing a model.
+
+### Data quality
+
+Only the 10 checkout fields enter each pipeline. The feature builder produces 19 columns, and the fitted imputation, scaling and encoding steps produce 30 ordered estimator inputs. The gate checks these counts and names against the saved preprocessing and estimator contracts. Raw observations can be incomplete, so the zero-missing and finite-value checks apply after fitted preprocessing. Any feature with fewer than two distinct observed values, including a wholly missing column, fails the variation check in its feature space.
+
+Both cancellation classes must be present, with no other values or missing targets. The gate checks the original split counts and valid delivery times. The smaller training class must account for at least 5% of orders. The minimum is configurable through `--min-minority-share` because a naturally rare event can justify a lower rate when its expected frequency is known and enough positive examples remain. Use the default for assignment verification.
+
+### Model performance
+
+The baseline predicts the training mean delivery time for every test order. RMSE is the square root of the mean squared error in minutes squared, so the result is in minutes. Lasso must reduce RMSE by at least 30% (`model RMSE <= 0.70 × baseline RMSE`). The gate compares the measured values with the Part B report and the FINAL experiment record.
+
+The fitted classifier's class labels identify the probability column for cancellation. The gate requires one finite probability in [0, 1] per test row before calculating Part B's PR-AUC measure, average precision. It must reach at least twice the observed test cancellation rate and reconcile with the recorded held-out score. Performance decisions use unrounded values.
+
+### Prediction outputs and release decision
+
+The output gate reuses the same test predictions. Each order must have a strictly positive, finite ETA and an integer flag of 0 or 1 matching the saved rule `P(cancelled = 1) >= 0.13`. A failed check prints its reason and blocks release. A missing prerequisite stops dependent checks, which are reported as skipped. Only a successful run of all three gates returns release status 0.
+
+### Verified runs
+
+All 36 model-free checks passed with exit status 0. The normal run passed all three gates and returned 0. The [verification log](../docs/verification_log.md) records the full student-executed transcripts, including the pandas warning.
+
+### Data-quality results
+
+| Check | Observed result |
+|---|---|
+| Training rows | 9568 |
+| Class 0 | 8942 |
+| Class 1 | 626 |
+| Minority-class share | 6.54264214% |
+| Minimum minority share | 5% |
+| Raw checkout inputs | 10 |
+| Engineered features | 19 |
+| ETA transformed shape | (9568, 30) |
+| Cancellation transformed shape | (9568, 30) |
+| Missing values after preprocessing | 0 for both pipelines |
+| Non-finite values after preprocessing | 0 for both pipelines |
+| Constant features | None detected |
+| Embedded restaurant frequency mappings | Matching; 240 restaurants, 9568 orders |
+| Gate result | PASS |
+
+### Model-performance results
+
+| Metric | Observed result |
+|---|---|
+| Test rows | 2392 |
+| Test class 0 | 2235 |
+| Test class 1 | 157 |
+| Baseline ETA RMSE | 14.7496240852 minutes |
+| Lasso ETA RMSE | 5.5767681390 minutes |
+| Maximum acceptable RMSE | 10.3247368596 minutes |
+| Required relative improvement | 30% |
+| Actual relative improvement | 62.19043884% |
+| FINAL experiment-log RMSE | 5.57676813895309 |
+| Observed RMSE at reconciliation precision | 5.57676813895309 |
+| Reconciliation tolerance | 1e-10 |
+| Test positive rate | 0.0656354515 |
+| Required minimum AP | 0.1312709030 |
+| Actual AP | 0.3344601125 |
+| AP relative to positive rate | Approximately 5.10 times |
+| NaN probabilities | 0 |
+| Infinite probabilities | 0 |
+| Out-of-range probabilities | 0 |
+| Gate result | PASS |
+
+PR-AUC follows Part B’s `average_precision_score` convention.
+
+### Prediction-output results
+
+| Check | Observed result |
+|---|---|
+| ETA predictions | 2392 |
+| Minimum ETA | 22.23146110 minutes |
+| Maximum ETA | 137.31464830 minutes |
+| Non-positive ETA predictions | 0 |
+| Non-finite ETA predictions | 0 |
+| Cancellation flags | 2392 |
+| Predicted class 0 | 2079 |
+| Predicted class 1 | 313 |
+| Unexpected flags | 0 |
+| Integer flag type | True |
+| Threshold | 0.13 |
+| Inclusive decision-rule agreement | PASS |
+| Gate result | PASS |
+
+### Deliberate failure results
+
+The student set `items` to 1 in an in-memory training copy. The same variation checks used in the normal run detected five constant columns across the feature spaces.
+
+| Feature space | Constant column | Variation check |
+|---|---|---|
+| Raw checkout | `items` | FAIL |
+| ETA engineered | `items` | FAIL |
+| ETA transformed | `numeric__items` | FAIL |
+| Cancellation engineered | `items` | FAIL |
+| Cancellation transformed | `numeric__items` | FAIL |
+
+Data quality failed and release was blocked with exit status 1. Both dependent gates were skipped without evaluating the corrupted candidate on the test set.
+
+### Student interpretation
+
+**Purpose of automated release validation**
+
+The release-gate script checks whether the frozen Part B predictive candidate satisfies the required data-quality, model-performance and prediction-output conditions before release.
+
+Unlike a demonstration that merely prints predictions, the script produces explicit decisions, records the reasons for those decisions and returns a non-zero process status when the candidate fails.
+
+**Data-quality findings**
+
+The original training split contained 9,568 observations, of which 626 belonged to the cancellation class. The minority-class share of 6.54264214% exceeded the default 5% requirement.
+
+Both saved pipelines retained their existing training frequency mappings and produced 19 engineered features and 30 transformed estimator inputs from the ten checkout fields.
+
+No missing or non-finite transformed values and no constant model features were detected in the normal training data.
+
+Checking missing values after fitted preprocessing is important because the original checkout data may legitimately contain missing observations. The release check verifies that the fitted imputation and transformation steps produce usable model inputs rather than requiring the raw dataset to be completely observed.
+
+The 5% minimum minority-class share is configurable because a naturally rare event may legitimately occur below this rate, provided its expected frequency and available positive examples justify a lower threshold.
+
+**Model-performance findings**
+
+The training-mean ETA baseline produced a test RMSE of 14.7496240852 minutes, while the saved Lasso pipeline achieved 5.5767681390 minutes.
+
+The relative RMSE improvement of 62.19043884% exceeded the required 30% improvement. The result also reconciled with the existing FINAL experiment-log record within the specified tolerance.
+
+The cancellation model achieved an average precision of 0.3344601125 on the held-out test set. This exceeded the required minimum of 0.1312709030, which was twice the observed positive rate.
+
+The measured average precision was approximately 5.10 times the test cancellation rate. This indicates stronger ranking performance than the no-skill prevalence reference, but it does not imply 33.45% classification accuracy or guarantee that every high-risk prediction is correct.
+
+These results reproduce the earlier Part B performance evidence using the saved models without retraining or test-set tuning. They are not an independent evaluation on newly collected orders.
+
+**Prediction-output findings**
+
+All 2,392 ETA predictions were finite and strictly positive, ranging from 22.23146110 to 137.31464830 minutes.
+
+All positive-class cancellation probabilities were finite and within [0, 1].
+
+The saved inclusive threshold of 0.13 produced 313 positive flags and 2,079 negative flags. Every flag was an integer in the required binary domain and agreed with the established decision rule.
+
+These checks confirm numerical and contractual validity for the evaluated prediction batch. They do not establish individual prediction correctness or operational fairness.
+
+**Deliberate failure and release blocking**
+
+To test that the gates actually reject an invalid release candidate, the experiment set the items feature to 1 for every row in an in-memory copy of the training data.
+
+The data-quality gate identified the constant field in the raw and engineered features and in the transformed inputs of both predictive pipelines.
+
+The release was blocked, and model-performance and output evaluation were skipped because the data-quality prerequisite had failed.
+
+The normal release run returned exit status 0, while the deliberately failing run returned exit status 1.
+
+This demonstrates that the validation script can distinguish an acceptable frozen candidate from the tested form of data corruption and communicate the result through a process exit status.
+
+All 36 supplemental model-free checks also passed, including metric acceptance boundaries, invalid targets, constant features, malformed probabilities, invalid flags and non-positive ETA outputs.
+
+**Limitations and maintenance**
+
+The current release runner intentionally verifies a frozen candidate. It checks exact saved artifact identities, expected split class counts, feature contracts and previously recorded performance values.
+
+Although the minority-share check itself is configurable, lowering that parameter alone would not make the runner accept an arbitrary future dataset or retrained model. Those changes would require a controlled update to the candidate-specific validation contract and reference evidence.
+
+This restriction protects the current assignment checkpoint but means the complete runner is not a universal release framework for future model versions.
+
+The normal run emitted a Pandas4Warning because the float_precision argument is deprecated. The warning did not prevent execution or numerical reconciliation. The verified implementation remains unchanged, and future pandas upgrades should review this argument and reverify numerical consistency.
+
+Passing these gates establishes the specified checks for the existing saved models and held-out split. It does not certify performance on future orders, production reliability, fairness, privacy compliance or complete safety.
+
+Structured monitoring, drift detection and responsible AI assessments remain separate tasks.
+
+**AI-use disclosure:** AI assisted with implementation planning, source review and drafting this interpretation from the actual student-executed release-gate results. No additional prediction results, gate outputs or execution statuses were fabricated. The interpretation remains subject to student review and understanding.
