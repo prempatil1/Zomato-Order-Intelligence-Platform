@@ -3,6 +3,7 @@
 **
 !requirements.txt
 !app/*.py
+!mlops/monitoring.py
 !src/*.py
 !guardrails/*.py
 !models/eta_pipeline.joblib

@@ -9,6 +9,7 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY app/ app/
+COPY mlops/monitoring.py mlops/monitoring.py
 COPY src/ src/
 COPY guardrails/ guardrails/
 COPY models/ models/

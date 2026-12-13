@@ -24,6 +24,7 @@ from sklearn.preprocessing import FunctionTransformer
 from app import rag, retrieval, triage
 from app.safe_support import safe_answer
 from guardrails.input_guard import check_input, harmful_content, keyword_check
+from mlops.monitoring import install_monitoring
 from src.features import ATTRIBUTES, CATEGORICAL, INPUTS, NUMERIC, RESTAURANTS, build_features
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +129,7 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="Zomato Order Intelligence Platform", lifespan=lifespan)
+install_monitoring(app)
 
 
 @app.exception_handler(RequestValidationError)
@@ -161,6 +163,7 @@ def predict_eta(order: Checkout, request: Request):
     eta = float(model.pipeline.predict(order.frame())[0])
     if not math.isfinite(eta):
         raise HTTPException(500, "Invalid ETA prediction")
+    request.state.prediction_result = (eta, None)
     return {"eta_minutes": eta, "model_version": model.version}
 
 
@@ -171,7 +174,9 @@ def predict_cancel(order: Checkout, request: Request):
     probability = float(model.pipeline.predict_proba(order.frame())[0, state.positive_index])
     if not 0 <= probability <= 1:
         raise HTTPException(500, "Invalid cancellation probability")
-    return {"cancel_probability": probability, "flag": int(probability >= state.threshold),
+    flag = int(probability >= state.threshold)
+    request.state.prediction_result = (flag, probability)
+    return {"cancel_probability": probability, "flag": flag,
             "threshold": state.threshold, "model_version": model.version}
 
 
