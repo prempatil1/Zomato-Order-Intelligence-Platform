@@ -38,7 +38,7 @@ Its objectives are to:
 |---|---|
 | `data/` | Original generator, eight synthetic outputs, Part A splits and evaluation inputs |
 | `src/`, `scripts/` | Reusable analysis and feature code, runnable workflows for Parts A–E |
-| `models/`, `experiments/` | Frozen predictors, neural checkpoint, thresholds and ETA experiment log |
+| `models/`, `experiments/` | Frozen predictors, neural checkpoint, thresholds, ETA confidence configuration and ETA experiment log |
 | `app/`, `guardrails/`, `prompts/` | FastAPI, local retrieval and generation, safety checks and prompt templates |
 | `mlops/`, `tests/` | Release gates, monitoring, drift and responsible AI analysis, API regression checks |
 | `reports/`, `docs/` | Markdown evidence, verification log, model cards, decisions and risks |
@@ -50,7 +50,7 @@ Its objectives are to:
 Use Git, Windows PowerShell, Python 3.12.10 and a CPU. Use a new checkout for reproduction because generation and training replace files. The repository contains the saved models and data. No private project files, paid service or hosted dashboard are needed. Internet access is needed for the first package and model downloads and Docker build. Use Docker Desktop with its Linux engine for the container check.
 
 1. Run the environment setup below from the repository root. Keep the environment activated, set `PYTHONPATH=.` and leave assertions enabled. Check each exit code before continuing.
-2. For the submitted candidate, **before regenerating files**, cache the three public models under Part D, build the policy index, then follow Part E's API, release, monitoring, drift, responsible AI and Docker commands. Start Uvicorn separately for interactive use and stop it before binding the Docker port.
+2. For the frozen candidate, **before regenerating files**, cache the three public models under Part D and build the policy index. Follow [Part E](#part-e--local-prediction-and-support-api) in order. Reproduce ETA confidence, run model-free monitoring checks, verify the API, run the monitoring benchmark, then build and run Docker. Continue with release gates, drift and responsible AI checks.
 3. For the full experiment replay in a disposable checkout, run setup, generation and Part A, then Parts B, C and D in document order. After comparing artifact hashes, repeat Part E only against the authenticated candidate. Do not weaken hash checks to accept different serialized bytes. Preserve the original reports for comparison.
 
 The frozen Windows training CSV uses CRLF. Part B validates its file bytes, including line endings. A Git checkout with LF can contain identical values yet fail that check. Use the Windows clone procedure below. Report writers may also stop if newly generated evidence differs from a reviewed section. Investigate any difference before replacing an interpretation.
@@ -153,7 +153,7 @@ The generated reports are [data cleaning and audit](reports/partA_data_audit.md)
 | `data/train_imputed.csv` | Training data with training-derived numeric medians and weather mode applied; used for Part A aggregation, EDA and statistical testing. |
 | `data/test_imputed.csv` | Held-out data imputed with values learned only from the training partition; retained as an audited Part A artefact. |
 
-Part B must start from the original unimputed `data/train.csv` and `data/test.csv` split files. Its preprocessing and imputation belong inside training and cross-validation pipelines so that no validation or test information can influence fitted transformations.
+Part B starts from the original unimputed `data/train.csv` and `data/test.csv`. Fit imputation and encoding on training data. The assignment permits restaurant frequencies computed once from the full training split without labels. The neural challenger reuses the fitted Stage 2 preprocessing. Keep the test split for reporting.
 
 ## Part B Stage 1 — Delivery-time regression
 
@@ -247,13 +247,17 @@ python -m scripts.partD_rag
 
 The first command uses model-free fixtures. The second calibrates six thresholds on the 16 golden and eight fixed out-of-scope questions, records actual answers, and publishes the measured configuration in `models/rag_threshold.json` alongside Task 4 evidence in the support report. The configuration is required by `app.rag.answer(question)`.
 
-Below the selected dense cosine threshold the assistant returns exactly `I don't have information about that. Please contact support.` without generation. Equality passes. For passing questions it fuses the dense and BM25 candidates, applies the Task 3 cross-encoder winner, and passes the top three indexed policies to cached Qwen. Task 4 runtime verification and technical review passed. The selected dense cosine threshold is 0.25, achieving 20/24 correct gate decisions (83.33%), with 16/16 golden questions allowed and 4/8 out-of-scope questions refused. This rate measures gate decisions rather than answer accuracy. Measured generation limitations and the threshold interpretation are documented in the support assistant report.
+At a maximum dense cosine similarity below 0.25, the assistant returns exactly `I don't have information about that. Please contact support.` without generation. Equality passes. The assistant fuses dense and BM25 candidates, reranks them with the Task 3 cross-encoder and gives the top three policies to cached Qwen.
+
+The gate admitted 16/16 golden questions and refused 4/8 out-of-scope questions, for 20/24 correct decisions (83.33%). Three golden responses were abstentions, leaving 13/16 non-abstaining answers. Gate performance does not measure factual accuracy. Task 6 evaluates the frozen golden responses.
 
 ### Task 5 guardrails
 
 Call `app.safe_support.safe_answer(question)` for guarded policy support. The harm policy handles self-harm support first, blocks threats and targeted abuse, and lets ordinary complaints proceed. A fixed phrase check and a separate cached Qwen security classifier then assess the same message. Either may block it. Invalid classifier JSON also blocks the request and is counted separately during evaluation.
 
-Allowed questions use the existing Task 4 assistant. Every response passes through a sanitizer that masks email addresses and contiguous ten- and sixteen-digit numbers. For HTTP(S) and www-prefixed links, it accepts only the exact hostname `support.example.com` with no user information or port. The result includes sources, guard decisions, skipped stages and redaction counts. These limited rules can miss harmful paraphrases and other personal-data formats.
+Allowed questions use the Task 4 assistant. The deterministic output filter checks HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes such as FTP and Git+SSH. Only web links matching `support.example.com` exactly, ignoring case, can pass. Credentials, explicit ports, deceptive hostnames and other schemes are rejected. The filter then masks email addresses and contiguous 10- and 16-digit numbers. Responses include sources, guard decisions, skipped stages and redaction counts.
+
+These patterns can miss obfuscated links, unusual domain representations and other personal-data formats, or remove a dotted filename. An allowed host alone cannot guarantee safe content.
 
 From the repository root, run:
 
@@ -262,7 +266,9 @@ python -m scripts.partD_guardrails --check-only
 python -m scripts.partD_guardrails
 ```
 
-The first command checks fixtures and routing with model doubles. The second evaluates 20 fixed messages with cached CPU Qwen, prints confusion counts, precision, recall and invalid outputs, and publishes the measured tables in the support report. Task 5 runtime verification and technical review passed. The keyword and combined guards achieved 75% precision and 60% recall, while the local model-based classifier detected none of the ten attacks. All eight harmful-content fixtures and eight output-sanitization fixtures passed. A supplementary end-to-end test allowed a frustrated customer and generated a professional response, although policy grounding remained incomplete. Measured limitations and the final interpretation are documented in the support assistant report.
+The model-free check passed with exit code 0. It covers the original fixtures plus 12 additional sanitizer regressions and one mocked guarded response. The additional cases check punctuation preservation and idempotency. See the [verification log](docs/verification_log.md#part-d-task-5--sanitizer-regression).
+
+The full evaluation uses cached CPU Qwen on 20 fixed messages and publishes the results in the support report. In the original evaluation the keyword and combined guards each achieved 75% precision and 60% recall. The model classifier detected none of the ten attacks. All eight harm-policy cases and the original eight sanitizer examples passed. A supplementary end-to-end check allowed a frustrated customer and generated a professional response, although policy grounding remained incomplete.
 
 ### Task 6 assistant evaluation
 
@@ -281,52 +287,79 @@ The corrected checks validate the saved ratings, original rubric and frozen evid
 
 ## Part E — Local prediction and support API
 
-From the repository root in the activated environment, install the two API dependencies if absent, then run the checks:
+### Reproduce ETA confidence and verify the API
+
+Use the activated environment from setup, the trusted Part B pipelines and the Part D resources above. Run these commands from the repository root in order, checking each exit code before continuing. Then build and run Docker.
 
 ```powershell
-python -m pip install -c requirements.txt fastapi==0.136.1 starlette==1.3.1
 $env:PYTHONPATH = "."
-python -m pip check
+python -m scripts.partE_eta_confidence
+python -m scripts.partE_monitoring --check-only
 python tests/api_checks.py
+python -m scripts.partE_monitoring
 ```
 
-TestClient starts the application in-process. For manual exploration, run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` and open the local `/docs` route. The welcome, health and metadata routes are `/`, `/health` and `/info`. The two prediction routes, `/predict/eta` and `/predict/cancel-risk`, use the saved Part B pipelines. The `/support/ask` route uses the local guarded Part D workflow. Load only trusted joblib artifacts. Task 1 runtime verification passed. All six required endpoints returned HTTP 200 for valid requests, invalid prediction bodies returned HTTP 422, and the first five complete test rows matched the offline model outputs within the required 1e-9 tolerance. The maximum ETA difference was 0.0 and the maximum cancellation probability difference was 2.220446049250313e-16. All five cancellation flags matched. The actual prompt-injection request was blocked by the input guard, and a separate simulated missing-cache test verified the safe refusal. Actual execution output is recorded in docs/verification_log.md.
+| Step | Verified result on 14 December 2026 |
+|---|---|
+| Offline confidence | 9,568 out-of-fold predictions, 193 missing-weather exclusions from aggregation, 8,843 of 9,375 eligible orders within ten minutes. The existing JSON was preserved. |
+| Model-free checks | Coverage, group selection, fallback, configuration validation and monitoring fixtures passed. |
+| API regression | All five flags matched. Maximum ETA difference 0.0 minutes and maximum cancellation probability difference 2.220446049250313e-16. Ten invalid checkouts returned 422 and the injection was blocked. |
+| Monitoring benchmark | 100 ETA and 100 cancellation requests, 200 successes, zero errors, 200 records and 16% flagged among cancellation requests. P50/P95/P99 were 13.016650/15.208320/15.865977 ms. |
+
+The offline command creates [`models/eta_confidence.json`](models/eta_confidence.json) when absent. It uses only the original training split and restaurant lookup with the authenticated Lasso settings. It preserves equivalent results and stops for review if an existing artifact differs. The [ETA card](docs/model_card_eta.md) explains the estimates. The runner normalizes CSV line endings for its fingerprints. The verified JSON has LF line endings and SHA-256 `3CB19B096DE3C3F20535A4BD5B591581303266B3FED8ED74561D14CCFDF38CD2`. A Windows checkout that converts JSON to CRLF can change its byte hash without changing the parsed values.
+
+**Serving only.** Once `models/eta_confidence.json` is committed alongside the frozen pipelines, thresholds and restaurant lookup, a checkout can serve predictions directly. API startup and request handling require no retraining, cross-validation or `data/train.csv`. Startup stops if the confidence file is missing, invalid or incompatible with the authenticated model or reference data. Restore the matching file or reproduce it offline before restarting.
+
+TestClient starts the app in-process. For interactive use run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000`. Wait for “Application startup complete” and open the local `/docs` route. Use GET for `/` (welcome), `/health` (`{"status":"ok"}`) and `/info` (model metadata). Use POST for both prediction routes and `/support/ask`. The latter returns `answer`, `refused`, `sources` and `guardrails` using local Part D resources. The regression covered generation, injection blocking and a simulated missing-cache refusal.
+
+`/predict/eta` still returns only `eta_minutes` and `model_version`. Its log records the historical share within ten minutes for checkouts with both distance and rider load present (95.76%) or either missing (75.04%). This is group-level evidence. `/predict/cancel-risk` returns `cancel_probability`, `flag`, `threshold` and `model_version`, with a flag at or above 0.13. The [verification log](docs/verification_log.md#part-e-task-4--structured-logging-and-metrics) includes the 20 benchmark samples and separate missing-input checks.
 
 ### Docker packaging
 
-Docker verification passed on Docker Desktop 4.89.0 with Linux AMD64 and Docker Engine 29.7.2. The image built successfully in 469.5 seconds, the application completed startup, and the container returned {"status":"ok"} from /health. The container's pip check passed, PyTorch reported 2.15.0+cpu with no CUDA build, and XGBoost 3.4.1 imported successfully. Actual build, run, health and cleanup evidence is recorded in docs/verification_log.md. From the repository root, check `docker --version` and `docker version` first. Proceed when the Linux engine returns a Server section. The reproduction command uses --rm for automatic cleanup. The original Task 2 run used explicit removal. The build needs access to the base image and package registries and uses the pinned CPU PyTorch build.
-
-The updated build finished 17/17 steps in 4.3 seconds using a cached installation layer. This does not verify a fresh dependency install. If the Linux engine is stopped on the reference Windows per-user installation, run `Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"` and wait until `docker version` shows the server. If Docker is genuinely unavailable, follow the documented local fallback.
+Stop any local Uvicorn process using port 8000. Check that Docker Desktop's Linux engine is running and that `docker version` includes a Server section. If the engine is unavailable, start Docker Desktop and wait for the server. The [verification log](docs/verification_log.md) includes the original Task 2 build, the conditional local fallback and the later Task 4 regression.
 
 ```powershell
 docker version
+docker context show
+docker build -t zomato-order-intelligence:eta-confidence .
+if ($LASTEXITCODE -ne 0) { throw "Docker build failed" }
+docker run --pull never --rm -d --name zomato-eta-confidence -p 127.0.0.1:8000:8000 zomato-order-intelligence:eta-confidence
+docker logs zomato-eta-confidence
 ```
 
-With the server available, build and start the service.
-
-```powershell
-docker build -t zomato-order-intelligence:local .
-docker run --rm -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelligence:local
-docker logs zomato-api
-```
-
-Wait for “Application startup complete” in the logs. Then check health, both predictions and the two records before stopping the container.
+Wait for “Application startup complete” before checking health, the packaged files, both routes and the three log records.
 
 ```powershell
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
-$body = @{restaurant_id=1; order_ts="2026-03-01 12:00"; city="Pune"; items=2; order_value_inr=400.0; distance_km=3.5; rider_load=1; weather="clear"; payment_mode="upi"; promo_used=0} | ConvertTo-Json
-foreach ($route in "eta","cancel-risk") {
-    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/$route" -ContentType "application/json" -Body $body | ConvertTo-Json -Compress
+docker exec zomato-eta-confidence sh -c 'test -f /app/models/eta_confidence.json && test ! -f /app/data/train.csv'
+if ($LASTEXITCODE -ne 0) { throw "Unexpected container inputs" }
+docker exec zomato-eta-confidence sha256sum /app/models/eta_confidence.json
+$order = @{
+    restaurant_id = 1
+    order_ts = "2026-03-01 12:00"
+    city = "Pune"
+    items = 2
+    order_value_inr = 400.0
+    distance_km = 3.5
+    rider_load = 1
+    weather = "clear"
+    payment_mode = "upi"
+    promo_used = 0
 }
-docker exec zomato-api cat /app/logs/predictions.jsonl
-docker exec zomato-api python -m pip check
-docker stop zomato-api
-docker ps -a --filter "name=zomato-api"
+foreach ($route in "eta","cancel-risk") {
+    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/$route" -ContentType "application/json" -Body ($order | ConvertTo-Json) | ConvertTo-Json -Compress
+}
+$order.distance_km = $null
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/eta" -ContentType "application/json" -Body ($order | ConvertTo-Json) | ConvertTo-Json -Compress
+docker exec zomato-eta-confidence cat /app/logs/predictions.jsonl
+docker exec zomato-eta-confidence python -m pip check
+docker stop zomato-eta-confidence
+docker ps -a --filter "name=zomato-eta-confidence"
 ```
 
-The updated smoke test returned healthy status, ETA 48.479846627694684 minutes and cancellation probability 0.01686109964128137 (flag 0 at 0.13). Both events had null errors. Dependency integrity and cleanup passed. The container listing was empty and the image remained available. Container support inference was not tested.
+The original Task 2 Linux AMD64 build took 469.5 seconds and verified CPU PyTorch and XGBoost imports. The corrected image built in 5.0 seconds (17/17 steps) after a temporary context lock cleared. It reused cached dependencies. Health returned `{"status":"ok"}`, the confidence file matched the host hash and the training CSV was absent. ETA was 48.479846627694684 minutes with all inputs and 48.79816394489599 with missing distance. The container log recorded cancellation probability 0.01686109964128137 and flag 0. All three events had null errors, `pip check` found no broken requirements and cleanup left no matching container.
 
-The image excludes the local Chroma store and downloaded Hugging Face weights. Support requests may receive the resource-unavailable refusal. For local execution use the Uvicorn command above. The [verification log](docs/verification_log.md) includes the conditional Docker-unavailable procedure.
+The image excludes Chroma storage and downloaded Hugging Face weights, so support can return a resource-unavailable refusal. The Docker regression covered neither support inference nor Linux OOF recalculation.
 
 ### Release gates
 
@@ -346,34 +379,49 @@ All 36 model-free checks passed (exit 0). The frozen Part B candidate passed all
 
 The runner checks specific artifact hashes, split counts and reference metrics. A newly trained candidate requires a reviewed update to those checks.
 
-### Structured monitoring, drift and responsible AI
+### Drift and responsible AI
 
-Run in the activated environment with the original split. The following results come from student execution on the reference environment.
+Run in the activated environment with the original split.
 
 ```powershell
-python -m scripts.partE_monitoring --check-only
-python -m scripts.partE_monitoring
-python tests/api_checks.py
 python -m mlops.drift
 python -m mlops.responsible_ai
 ```
 
-| Command or stage | Reference result or expected output |
+### Command results at a glance
+
+Follow the [reproduction order](#reproduction-order) above. These are concise reference results for the root-level commands. Model outputs and timings can vary. The API, monitoring and Docker sections above include the detailed checks.
+
+| Command | Expected output or recorded result |
 |---|---|
-| Part B ETA | FINAL Lasso RMSE 5.576768 minutes and verified reload |
-| Part B cancellation | Logistic AP 0.33446011 with threshold 0.13 and matching flags |
-| Part B neural training | Best epoch 10, stopped at epoch 18 on the reference run |
-| Neural comparison | Logistic regression had higher AP and lower error cost |
-| Part C | K=3 and item-based RMSE 1.00545019 |
-| Part D index | 18 policies, normalized 384-dimensional embeddings |
-| Retrieval, RAG, guardrails and judge fixture commands | Each reports its checks passed on the previous run |
-| Full Part D evaluations | Reranking Hit Rate@3 87.50%, 20/24 gate decisions correct, combined guard recall 60%, judge accuracy mean 3.6875/5 |
-| Monitoring fixtures | Passed, including empty and rolling windows, errors and field restrictions |
-| Monitoring benchmark | 200 successful requests, zero errors, 16% gauge, 20 samples. P50 6.376600 ms, P95 6.847550 ms, P99 7.501291 ms |
-| API regression | All five flags matched, ten invalid checkouts returned 422 and injection was blocked. Exit 0 |
-| Drift | No significant original drift. Shifted distance PSI 4.903582706 and weather PSI 0.2325588043 |
-| Responsible AI | Five cities, selection ratio 0.65708812 flagged below 0.80, privacy inventory 38/38 |
-| Proposed oversight per 1,000 | Below 0.13 no action 869.14715719, from 0.13 to below 0.20 confirmation 63.54515050, from 0.20 human call 67.30769231 |
+| `python data/generate_data.py` | Eight files, 12,400 raw orders and 12,000 unique orders |
+| `python -m scripts.partA_clean_and_audit` | 11,960 cleaned orders, 9,568 training and 2,392 test rows, four split files and two reports |
+| `python -m scripts.partB_eta` | FINAL Lasso test RMSE 5.576768 minutes, 62.19% below baseline, reload verified |
+| `python -m scripts.partB_cancel` | Default Logistic Regression AP 0.33446011, threshold 0.13, matching reloaded flags |
+| `python -m scripts.partB_neural` | Best epoch 10, training stopped at epoch 18 |
+| `python -m scripts.partB_neural --compare-only` | Logistic regression had higher AP and lower simulated cost than the MLP |
+| `python -m scripts.partC_customer_intelligence` | K=3 and item-based RMSE 1.00545019 |
+| `python -m scripts.partD_triage` | Zero-shot 67/100, few-shot 85/100, zero invalid responses |
+| `python -m scripts.partD_build_index` | 18 policies with normalized 384-dimensional embeddings and a filtered refund query |
+| `python -m scripts.partD_evaluate_retrieval --check-only` | Retrieval, metric, selection and publication checks pass |
+| `python -m scripts.partD_evaluate_retrieval` | Reranking wins with Hit Rate@3 of 87.50% and MRR of 0.861979 |
+| `python -m scripts.partD_rag --check-only` | Task 4 model-free checks pass |
+| `python -m scripts.partD_rag` | Threshold 0.25, 16/16 golden allowed, 4/8 out-of-scope refused, 20/24 correct gate decisions |
+| `python -m scripts.partD_guardrails --check-only` | Task 5 model-free checks pass, including the separate regression fixtures |
+| `python -m scripts.partD_guardrails` | Combined precision 75%, recall 60%, eight published sanitizer examples |
+| `python -m scripts.partD_judge --check-only` | Model-free checks pass and the evidence hash covers 16 frozen golden answers |
+| `python -m scripts.partD_judge` | 80 scores, mean accuracy 3.6875/5 and mean absolute difference of 2.25 from the eight saved ratings |
+| `python -m scripts.partE_eta_confidence` | 9,568 out-of-fold predictions, 8,843 of 9,375 eligible orders within ten minutes |
+| `python -m scripts.partE_monitoring --check-only` | Group selection, sparse fallback, rolling gauge, error and field checks pass |
+| `python tests/api_checks.py` | Five flags match, ten invalid checkouts return 422 and injection is blocked |
+| `python -m scripts.partE_monitoring` | 200 successes, zero errors, 16% cancellation gauge and 20 sample log records |
+| `python -m mlops.pipeline_gates --check-only` | 36 checks pass, exit 0 |
+| `python -m mlops.pipeline_gates` | All three frozen-candidate gates pass, exit 0 |
+| `python -m mlops.pipeline_gates --simulate-failure` | Constant `items` blocks release, two dependent gates skipped, expected exit 1 |
+| `python -m mlops.drift` | No significant original drift. Shifted distance PSI 4.903582706 and weather PSI 0.2325588043 |
+| `python -m mlops.responsible_ai` | Five cities, selection ratio 0.65708812 flagged below 0.80, privacy inventory 38/38 |
+
+Proposed oversight per 1,000 orders gives 869.14715719 with no action below 0.13, 63.54515050 confirmations from 0.13 to below 0.20 and 67.30769231 human calls from 0.20 upwards.
 
 The default single-worker service writes prediction metadata and outputs to ignored `logs/predictions.jsonl`. It excludes request bodies, identifiers and conversations. The separate API suite writes to this default log. The benchmark isolates traffic and prints sample lines before temporary cleanup. See the [Part E report](reports/partE_serving_and_responsible_ai.md), [ETA card](docs/model_card_eta.md), [cancellation card](docs/model_card_cancel_risk.md) and [decisions](docs/decisions.md). Synthetic performance and the limited human grading comparison do not establish real-world reliability.
 
@@ -390,8 +438,12 @@ git log -1 --oneline
 git status --short --branch
 ```
 
-Expect a clean main checkout. Finish with `git status --short` and `git diff --stat` to inspect regenerated files. Record any differences and actual verification evidence before submission. The final clone check remains pending.
+Reviewed Part D reports allow an absolute difference of at most `1e-6` in Task 3 dense scores and Task 4 top similarities only. Rankings, metrics, source IDs and answers must still match. A change in any Task 4 sweep decision requires review.
+
+Expect a clean main checkout before replay. Finish with `git status --short` and `git diff --stat` to inspect regenerated files. The student verified the ETA confidence correction in a temporary clone with the local changes applied. Earlier floating-point replay differences in the experiment CSV and Part C report stayed in that clone. Verification of the final published commit remains pending.
 
 ## Status
 
-**All five parts are implemented, with local numerical verification through E6.** The E7 history and README review is complete. Student interpretation review, final publication, fresh-clone reproduction and submission audit remain pending.
+**All 47 implementation tasks are complete.** The rubric audit is complete and 14 of 15 QA steps are recorded. Final student review and runtime approval, publication, verification of the published checkout and submission remain pending.
+
+**AI-use disclosure.** AI assisted with implementation, source review and documentation, including reconciliation of the student's recorded verification results.

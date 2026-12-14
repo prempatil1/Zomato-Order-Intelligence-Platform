@@ -1,8 +1,22 @@
 # Verification log
 
+## Part D Task 5 — Sanitizer regression
+
+The student ran `python -m scripts.partD_guardrails --check-only` and recorded exit 0. The original eight published sanitizer examples remain the historical evaluation set. A separate set of 12 regression fixtures and one mocked guarded-response check passed. The cases cover HTTP(S), www, protocol-relative and bare links, FTP and Git+SSH, exact case-insensitive host matching, deceptive hosts, credentials, ports, punctuation, email and number masking, and idempotency. This model-free run did not repeat classifier, RAG or judge inference.
+
+The following SHA-256 values matched before and after the model-free run. The report hash identifies the copy **before** the subsequent documentation edits. Those edits change the report bytes while retaining its evaluation records.
+
+| File | SHA-256 at the sanitizer check |
+|---|---|
+| `reports/partD_support_assistant.md` | `C902167100D5AD67E6881D3DE2C1383E68785F8E84FD8A728947E9B0BAAC9CB1` |
+| `data/judge_human_scores.json` | `12B2339E3AA725F03F990499DA577FF224F8D8969E9444D5F004C719EE1E6C7E` |
+| `models/eta_confidence.json` | `3CB19B096DE3C3F20535A4BD5B591581303266B3FED8ED74561D14CCFDF38CD2` |
+
+For reviewed report replay, only Task 3 dense scores and Task 4 top similarities allow absolute differences up to `1e-6`. The writers preserve the original evidence when equivalent. A change to rankings, metrics, answers, context or any Task 4 sweep decision requires re-review.
+
 ## Part E Task 1 — FastAPI application
 
-The student ran these commands from the repository root in the activated Windows PowerShell environment.
+The student ran these commands from the repository root in the activated Windows PowerShell environment. This is the original Task 1 run. [Task 4](#part-e-task-4--structured-logging-and-metrics) records the later API regression with ETA confidence enabled.
 
 ~~~powershell
 python -m pip install -c requirements.txt fastapi==0.136.1 starlette==1.3.1
@@ -89,7 +103,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath models/eta_pipeline.joblib,models/ca
 
 ## Part E Task 2 — Packaging and Docker
 
-**Verified on Linux AMD64.** The student executed the following commands in Windows PowerShell. Opening Docker Desktop resolved the initial engine connection failure. The submission used Docker.
+**Original Task 2 run on Linux AMD64.** The student executed the following commands in Windows PowerShell. Opening Docker Desktop resolved the initial engine connection failure. The [Task 4 regression](#part-e-task-4--structured-logging-and-metrics) covers the updated image with the ETA confidence configuration.
 
 ### Engine availability and recovery
 
@@ -234,7 +248,7 @@ The image uses Python 3.12 slim and the pinned requirements, including the PyTor
 
 ### Reproduction procedure — check availability first
 
-From the repository root in Windows PowerShell, run:
+For the current image, first follow the [Part E reproduction order](../README.md#part-e--local-prediction-and-support-api) through the monitoring benchmark. Both local and container startup require the verified `models/eta_confidence.json`. Check engine availability from the repository root in Windows PowerShell.
 
 ```powershell
 docker --version
@@ -437,77 +451,52 @@ The runner reserves exit code 2 for unexpected execution failures and invalid CL
 
 ## Part E Task 4 — Structured logging and metrics
 
-Provenance: student-provided terminal outputs, 13 December 2026.
-Local repository prompt paths, user-specific Docker installation paths and the local build-dashboard link are redacted for portability. The API weight-loading progress bars are summarized. Numerical output, sample log lines and exit statuses are preserved. No inferred result is presented as a measured execution.
+### Corrected run on 14 December 2026
 
-The student ran the commands from the repository root. The runner validated all 200 events using separate temporary storage and counters. Error fixtures were excluded from the latency population. The reviewing assistant checked exported source syntax and the 20 exported benchmark records and two container records only. All model, API, statistical and Docker runs were performed by the student.
+The student ran the corrected files in a temporary Windows clone. The six files copied from the original checkout matched their source hashes. This verifies the candidate with the local corrections applied. A clean checkout of the eventual published commit remains a separate check.
 
-### Environment, fixtures and benchmark
+The excerpts below shorten local paths and PowerShell prompts and omit weight-loading progress bars. The Docker subsection is a selected transcription. All 20 benchmark records and three Docker records reproduce the actual log lines in their original order.
 
-| Metric | Actual result |
-|---|---|
-| ETA requests | 100 |
-| Cancellation-risk requests | 100 |
-| Total benchmark requests | 200 |
-| Successful predictions | 200 |
-| Errors | 0 |
-| JSON records | 200 |
-| Sample JSON lines | 20 |
-| Flagged cancellation requests | 16 |
-| Gauge | 16.00% |
-| P50 latency | 6.376600 ms |
-| P95 latency | 6.847550 ms |
-| P99 latency | 7.501291 ms |
-| Model-free checks exit status | 0 |
-| Benchmark exit status | 0 |
+### Model-free fixtures and training-only reproduction
+
+The confidence file already existed when this run began. The student ran the independent fixtures first, then reproduced the five-fold estimates. The runner validated and preserved the existing artifact. Both commands exited 0.
 
 ```text
 PS> $env:PYTHONPATH = "."
 PS> python --version
 Python 3.12.10
-PS> python -m pip check
-No broken requirements found.
 PS> python -m scripts.partE_monitoring --check-only
+Unchanged artifact preserved: <temp>\fixture_config.json
+Model-free ETA coverage, group selection, fallback and validation checks passed.
 Model-free monitoring fixtures passed.
 PS> $LASTEXITCODE
 0
-PS> python -m scripts.partE_monitoring
-Separate HTTP validation, exception, exclusion and privacy checks passed.
-Production default: logs/predictions.jsonl. Benchmark used separate temporary storage.
-100 ETA + 100 cancellation requests, 200 successes, 0 errors, 200 records
-Flagged 16/100, gauge=16.00%
-Latency (ms) P50=6.376600 P95=6.847550 P99=7.501291
-First 20 measured records:
-{"timestamp":"2026-12-13T18:04:59.359731+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":49.80882012235955,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":22.492899995995685,"error":null}
-{"timestamp":"2026-12-13T18:04:59.369730+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.019326141801023853,"confidence_kind":"positive_class_probability","latency_ms":7.496699996409006,"error":null}
-{"timestamp":"2026-12-13T18:04:59.379144+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.98054665171463,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":7.955799999763258,"error":null}
-{"timestamp":"2026-12-13T18:04:59.387132+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":1,"confidence":0.19857425586703528,"confidence_kind":"positive_class_probability","latency_ms":6.9361000059871,"error":null}
-{"timestamp":"2026-12-13T18:04:59.394133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":57.48676031513543,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.241299997782335,"error":null}
-{"timestamp":"2026-12-13T18:04:59.401133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.011291289005811687,"confidence_kind":"positive_class_probability","latency_ms":6.114999996498227,"error":null}
-{"timestamp":"2026-12-13T18:04:59.409132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":37.644615589781836,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.215899993549101,"error":null}
-{"timestamp":"2026-12-13T18:04:59.416133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.007264876823507922,"confidence_kind":"positive_class_probability","latency_ms":6.373700001859106,"error":null}
-{"timestamp":"2026-12-13T18:04:59.424132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.29223800201177,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.612099998164922,"error":null}
-{"timestamp":"2026-12-13T18:04:59.431132+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":1,"confidence":0.5260867074807927,"confidence_kind":"positive_class_probability","latency_ms":5.967000004602596,"error":null}
-{"timestamp":"2026-12-13T18:04:59.438133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":50.72529940761406,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":5.935799999861047,"error":null}
-{"timestamp":"2026-12-13T18:04:59.445139+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.0107325808351469,"confidence_kind":"positive_class_probability","latency_ms":6.161400000564754,"error":null}
-{"timestamp":"2026-12-13T18:04:59.452133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":77.94744602385983,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.074999997508712,"error":null}
-{"timestamp":"2026-12-13T18:04:59.459133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.11567827026692619,"confidence_kind":"positive_class_probability","latency_ms":6.074000004446134,"error":null}
-{"timestamp":"2026-12-13T18:04:59.466132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":37.44654220160412,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.4830000046640635,"error":null}
-{"timestamp":"2026-12-13T18:04:59.474133+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.05063662656101009,"confidence_kind":"positive_class_probability","latency_ms":6.547900004079565,"error":null}
-{"timestamp":"2026-12-13T18:04:59.481132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.982393437366824,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.3424000109080225,"error":null}
-{"timestamp":"2026-12-13T18:04:59.489132+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.0900920268644544,"confidence_kind":"positive_class_probability","latency_ms":6.500300005427562,"error":null}
-{"timestamp":"2026-12-13T18:04:59.496132+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":54.457763714051524,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":6.228500002180226,"error":null}
-{"timestamp":"2026-12-13T18:04:59.503148+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.04818390291704047,"confidence_kind":"positive_class_probability","latency_ms":6.746500002918765,"error":null}
+PS> python -m scripts.partE_eta_confidence
+Fold 1 fit=7654 held_out=1914
+Fold 2 fit=7654 held_out=1914
+Fold 3 fit=7654 held_out=1914
+Fold 4 fit=7655 held_out=1913
+Fold 5 fit=7655 held_out=1913
+OOF predictions=9568. Missing weather excluded only from aggregation=193
+Absolute error <= 10 minutes. Below 100 rows use overall coverage.
+overall {'count': 9375, 'covered': 8843, 'coverage': 0.9432533333333334, 'rmse_minutes': 5.370224562454606} serving source = overall
+complete {'count': 8726, 'covered': 8356, 'coverage': 0.9575979830391932, 'rmse_minutes': 4.900974105541263} serving source = complete
+missing {'count': 649, 'covered': 487, 'coverage': 0.7503852080123267, 'rmse_minutes': 9.676905288874632} serving source = missing
+Training-selected Lasso. Approximate internal coverage only, without nested CV, individual calibration or guaranteed prediction intervals.
+Unchanged artifact preserved: <clone>\models\eta_confidence.json
 PS> $LASTEXITCODE
 0
 ```
 
-### API regression after monitoring integration
+Each fold's fitting and held-out counts sum to 9,568. The held-out counts sum to 9,568 with one prediction per training row. Excluding the 193 missing-weather rows only from aggregation leaves 9,375 eligible orders. The complete and missing groups account for 8,726 + 649 orders and 8,356 + 487 covered predictions. Both groups exceed 100 observations and use their own rates. The [Part E report](../reports/partE_serving_and_responsible_ai.md#task-4--structured-logging-and-metrics) explains the ten-minute tolerance and the limits of this estimate.
 
-All five parity checks and the controlled threshold boundary passed. Ten invalid checkouts returned 422. The three HTTP 200 support outcomes exercise routing and do not establish answer correctness.
+`Get-FileHash models/eta_confidence.json -Algorithm SHA256` returned `3CB19B096DE3C3F20535A4BD5B591581303266B3FED8ED74561D14CCFDF38CD2`. The host hash remained identical after the API and monitoring checks and again after Docker.
+
+### API regression with the corrected configuration
+
+The five flags matched. All ten invalid checkouts returned 422. The real injection attempt triggered the input guard. The missing-cache case was simulated separately.
 
 ```text
-PS> $env:PYTHONPATH = "."
 PS> python tests/api_checks.py
 GET /: HTTP 200
 GET /health: HTTP 200
@@ -542,7 +531,6 @@ POST /predict/cancel-risk: HTTP 200
 /predict/cancel-risk, null weather: HTTP 422
 /predict/cancel-risk, missing weather: HTTP 422
 /predict/cancel-risk, target field: HTTP 422
-[Three local weight-loading progress bars omitted; observed completion 290/290, 103/103, 105/105.]
 POST /support/ask: HTTP 200
 Support outcome: generated
 POST /support/ask: HTTP 200
@@ -555,147 +543,130 @@ PS> $LASTEXITCODE
 0
 ```
 
-### Updated Docker image
+### Monitoring benchmark and first 20 records
 
-The CLI was installed but the WSL 2 engine was stopped. The first build exited 1. Starting the per-user Docker Desktop installation restored the server without reinstalling, changing dependencies or using the fallback.
+Only the sequential TestClient batch below contributed to these percentiles. The runner checked all 200 records and kept the three missing-input checks and error fixtures in separate temporary logs. The first 20 lines include ten complete-input ETA predictions and ten cancellation flags.
+
+| ETA requests | Cancellation requests | Successful predictions | Errors | Records | Flagged / window | Gauge | P50 ms | P95 ms | P99 ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 100 | 200 | 0 | 200 | 16 / 100 | 16.00% | 13.016650 | 15.208320 | 15.865977 |
+
+P99 matters more than the average for slow checkouts because a small number of long waits can disappear in the mean. The measurements exclude network transport, client processing and the log write.
 
 ```text
-=== C. INITIAL DOCKER CONNECTION FAILURE (student terminal excerpt) ===
-Docker CLI was present, context desktop-linux, but docker version had no Server section.
-docker build -t zomato-order-intelligence:local .
-ERROR: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.
-$LASTEXITCODE
-1
-The initial run/logs/ps commands also failed because the engine was unavailable; the attempted health call could not connect. The default Program Files executable path did not exist. No Dockerfile or dependency error was established. No reinstall was needed.
+PS> python -m scripts.partE_monitoring
+Separate HTTP validation, exception, exclusion and privacy checks passed.
+Separate missing-distance, missing-load and both-missing ETA checks passed.
+Production default: logs/predictions.jsonl. Benchmark used separate temporary storage.
+100 ETA + 100 cancellation requests, 200 successes, 0 errors, 200 records
+All 100 ETA responses equal direct predictions and logs match the confidence config.
+Flagged 16/100, gauge=16.00%
+Latency (ms) P50=13.016650 P95=15.208320 P99=15.865977
+First 20 measured records:
+```
+
+```jsonl
+{"timestamp":"2026-12-14T11:35:56.687677+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":49.80882012235955,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.5716000222601,"error":null}
+{"timestamp":"2026-12-14T11:35:56.704752+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.019326141801023853,"confidence_kind":"positive_class_probability","latency_ms":13.631700014229864,"error":null}
+{"timestamp":"2026-12-14T11:35:56.720806+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.98054665171463,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.730799983022735,"error":null}
+{"timestamp":"2026-12-14T11:35:56.735855+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":1,"confidence":0.19857425586703528,"confidence_kind":"positive_class_probability","latency_ms":13.194099999964237,"error":null}
+{"timestamp":"2026-12-14T11:35:56.750980+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":57.48676031513543,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.335299998288974,"error":null}
+{"timestamp":"2026-12-14T11:35:56.766432+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.011291289005811687,"confidence_kind":"positive_class_probability","latency_ms":13.21879998431541,"error":null}
+{"timestamp":"2026-12-14T11:35:56.783133+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":37.644615589781836,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":15.166900004260242,"error":null}
+{"timestamp":"2026-12-14T11:35:56.798648+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.007264876823507922,"confidence_kind":"positive_class_probability","latency_ms":14.13899997714907,"error":null}
+{"timestamp":"2026-12-14T11:35:56.816400+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.29223800201177,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":15.199899993604049,"error":null}
+{"timestamp":"2026-12-14T11:35:56.833722+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":1,"confidence":0.5260867074807927,"confidence_kind":"positive_class_probability","latency_ms":14.616699976613745,"error":null}
+{"timestamp":"2026-12-14T11:35:56.850776+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":50.72529940761406,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":15.111999993678182,"error":null}
+{"timestamp":"2026-12-14T11:35:56.865826+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.0107325808351469,"confidence_kind":"positive_class_probability","latency_ms":13.517000013962388,"error":null}
+{"timestamp":"2026-12-14T11:35:56.881613+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":77.94744602385983,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.032999995630234,"error":null}
+{"timestamp":"2026-12-14T11:35:56.896652+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.11567827026692619,"confidence_kind":"positive_class_probability","latency_ms":13.000299979466945,"error":null}
+{"timestamp":"2026-12-14T11:35:56.911703+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":37.44654220160412,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.712999993003905,"error":null}
+{"timestamp":"2026-12-14T11:35:56.927230+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.05063662656101009,"confidence_kind":"positive_class_probability","latency_ms":13.270099996589124,"error":null}
+{"timestamp":"2026-12-14T11:35:56.942714+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":58.982393437366824,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.380799995502457,"error":null}
+{"timestamp":"2026-12-14T11:35:56.957484+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.0900920268644544,"confidence_kind":"positive_class_probability","latency_ms":13.268900016555563,"error":null}
+{"timestamp":"2026-12-14T11:35:56.973057+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":54.457763714051524,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":13.52559999213554,"error":null}
+{"timestamp":"2026-12-14T11:35:56.989105+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.04818390291704047,"confidence_kind":"positive_class_probability","latency_ms":14.139999984763563,"error":null}
 ```
 
 ```text
-=== D. ENGINE RECOVERY AND UPDATED DOCKER BUILD/SMOKE TEST ===
-PS> (Get-Command docker).Source
-%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin\docker.exe
-PS> Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
->>     Where-Object { $_.DisplayName -like "*Docker*" } |
->>     Select-Object DisplayName, DisplayVersion, InstallLocation
-
-DisplayName    DisplayVersion InstallLocation
------------    -------------- ---------------
-Docker Desktop 4.89.0         %LOCALAPPDATA%\Programs\DockerDesktop
-
-
-PS> Get-Process *docker* -ErrorAction SilentlyContinue
-PS> wsl --list --verbose
-  NAME              STATE           VERSION
-* docker-desktop    Stopped         2
-PS> Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"
-PS> docker version
-Client:
- Version:           29.7.2
- API version:       1.55
- Go version:        go1.26.5
- Git commit:        a7dcaa6
- Built:             Wed Aug  5 18:31:33 2026
- OS/Arch:           windows/amd64
- Context:           desktop-linux
-
-Server: Docker Desktop 4.89.0 (238018)
- Engine:
-  Version:          29.7.2
-  API version:      1.55 (minimum version 1.40)
-  Go version:       go1.26.5
-  Git commit:       6a43e3d
-  Built:            Wed Aug  5 18:28:36 2026
-  OS/Arch:          linux/amd64
-  Experimental:     false
- containerd:
-  Version:          v2.3.3
-  GitCommit:        aad11006b869517fcd3009450b6f82da282e1a9b
- runc:
-  Version:          1.4.3
-  GitCommit:        v1.4.3-0-gbb14dabe
- docker-init:
-  Version:          0.19.0
-  GitCommit:        de40ad0
-PS> wsl --list --verbose
-  NAME              STATE           VERSION
-* docker-desktop    Running         2
-PS> docker build -t zomato-order-intelligence:local .
-[+] Building 4.3s (17/17) FINISHED                                                                                                            docker:desktop-linux
- => [internal] load build definition from Dockerfile                                                                                                          0.0s
- => => transferring dockerfile: 505B                                                                                                                          0.0s
- => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                           2.2s
- => [auth] library/python:pull token for registry-1.docker.io                                                                                                 0.0s
- => [internal] load .dockerignore                                                                                                                             0.0s
- => => transferring context: 541B                                                                                                                             0.0s
- => [ 1/11] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                   0.1s
- => => resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                     0.0s
- => [internal] load build context                                                                                                                             0.0s
- => => transferring context: 15.87kB                                                                                                                          0.0s
- => CACHED [ 2/11] WORKDIR /app                                                                                                                               0.0s
- => CACHED [ 3/11] COPY requirements.txt .                                                                                                                    0.0s
- => CACHED [ 4/11] RUN python -m pip install --no-cache-dir -r requirements.txt                                                                               0.0s
- => [ 5/11] COPY app/ app/                                                                                                                                    0.1s
- => [ 6/11] COPY mlops/monitoring.py mlops/monitoring.py                                                                                                      0.1s
- => [ 7/11] COPY src/ src/                                                                                                                                    0.1s
- => [ 8/11] COPY guardrails/ guardrails/                                                                                                                      0.1s
- => [ 9/11] COPY models/ models/                                                                                                                              0.1s
- => [10/11] COPY data/ data/                                                                                                                                  0.1s
- => [11/11] COPY prompts/ prompts/                                                                                                                            0.1s
- => exporting to image                                                                                                                                        1.2s
- => => exporting layers                                                                                                                                       0.8s
- => => exporting manifest sha256:2ec0d854960a919b6d178a575d558998ea999e888595521e734d9db9e320744f                                                             0.0s
- => => exporting config sha256:f33d47a6b25dae7f74089d319d4d28536256b0579d0f0e2748bc3212e0723dfa                                                               0.0s
- => => exporting attestation manifest sha256:320bc8e4710375b9f9d24485b200556965cc91c27c43c762844f25344b76eec8                                                 0.0s
- => => exporting manifest list sha256:c7c67df7f8f02adb2a77304cb46e41fa537a956b08b41974eac99fad1e9f5c62                                                        0.0s
- => => naming to docker.io/library/zomato-order-intelligence:local                                                                                            0.0s
- => => unpacking to docker.io/library/zomato-order-intelligence:local                                                                                         0.2s
-
-[Local Docker Desktop build-dashboard link omitted]
 PS> $LASTEXITCODE
 0
-PS> docker run --rm -d --name zomato-api -p 127.0.0.1:8000:8000 zomato-order-intelligence:local
-67082d87b3a8d129ff5ec9e4a828bc84145abd9e93f6905fc96aee8a56e33259
-PS> docker logs zomato-api
+```
+
+### Docker regression with the saved confidence file
+
+This is a selected transcription of the student's Docker outputs. A temporary lock on the `desktop-linux` context's `meta.json` caused the initial build to exit 1. The subsequent run exited 125 because the image was absent and a registry pull was denied. The retry succeeded without a code change or reinstall. The dependency layer was cached, so this regression did not exercise a fresh dependency installation.
+
+```text
+PS> docker context show
+desktop-linux
+PS> docker build -t zomato-order-intelligence:eta-confidence .
+[+] Building 5.0s (17/17) FINISHED
+Base: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+Dependency installation layer was cached; build context transfer 40.88kB.
+Image manifest list / image ID: sha256:5da84cdad3b35f5d293f2fa72d319ede08e3920f17d6b131ebe21f3eb679b99e
+Build exit code 0; docker image inspect exit code 0.
+PS> docker run --pull never --rm -d --name zomato-eta-confidence -p 127.0.0.1:8000:8000 zomato-order-intelligence:eta-confidence
+134dddd73379a4252bfd093277a0bab7fca8cc15b8298f7ec056f08912311dc9
+Exit code 0.
+PS> docker logs zomato-eta-confidence
 INFO:     Started server process [1]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
 INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
-PS> docker ps --filter "name=zomato-api"
-CONTAINER ID   IMAGE                             COMMAND                  CREATED         STATUS         PORTS                      NAMES
-67082d87b3a8   zomato-order-intelligence:local   "python -m uvicorn a…"   9 seconds ago   Up 7 seconds   127.0.0.1:8000->8000/tcp   zomato-api
-PS> Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" | ConvertTo-Json -Compress
-{"status":"ok"}
-PS> $body = @{
->>     restaurant_id = 1
->>     order_ts = "2026-03-01 12:00"
->>     city = "Pune"
->>     items = 2
->>     order_value_inr = 400.0
->>     distance_km = 3.5
->>     rider_load = 1
->>     weather = "clear"
->>     payment_mode = "upi"
->>     promo_used = 0
->> } | ConvertTo-Json
-PS> Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/eta" -ContentType "application/json" -Body $body | ConvertTo-Json -Compress
-{"eta_minutes":48.479846627694684,"model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189"}
-PS> Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/predict/cancel-risk" -ContentType "application/json" -Body $body | ConvertTo-Json -Compress
-{"cancel_probability":0.01686109964128137,"flag":0,"threshold":0.13,"model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0"}
-PS> docker exec zomato-api cat /app/logs/predictions.jsonl
-{"timestamp":"2026-12-13T18:20:18.835067+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":48.479846627694684,"confidence":null,"confidence_kind":"unavailable_regression","latency_ms":21.00183999999672,"error":null}
-{"timestamp":"2026-12-13T18:20:24.754411+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.01686109964128137,"confidence_kind":"positive_class_probability","latency_ms":10.243828000000121,"error":null}
-PS> docker exec zomato-api python -m pip check
-No broken requirements found.
-PS> docker stop zomato-api
-zomato-api
-PS> docker ps -a --filter "name=zomato-api"
-CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
-PS> docker image ls zomato-order-intelligence:local
-                                                                                                                                               i Info →   U  In Use
-IMAGE                             ID             DISK USAGE   CONTENT SIZE   EXTRA
-zomato-order-intelligence:local   c7c67df7f8f0       3.25GB          833MB
+PS> Invoke-RestMethod -Uri "http://127.0.0.1:8000/health"
+status: ok
+PS> docker exec zomato-eta-confidence sh -c 'test -f /app/models/eta_confidence.json && test ! -f /app/data/train.csv'
+Exit code 0.
+PS> docker exec zomato-eta-confidence sha256sum /app/models/eta_confidence.json
+3cb19b096de3c3f20535a4bd5b591581303266b3fed8ed74561d14ccfdf38cd2  /app/models/eta_confidence.json
 ```
 
-The updated build completed 17/17 steps in 4.3 seconds with cached dependencies. Health, both predictions, two error-free log records and pip check passed. Stopping the disposable container removed it and left the image available. The listing reports 3.25 GB disk usage and 833 MB content size. Support inference was not exercised in this image.
+The file check confirmed that the image included the verified JSON and excluded `/app/data/train.csv`. The packaged SHA-256 matched the host.
+
+The student sent the complete synthetic checkout to both routes and then set only `distance_km` to null for the second ETA request. The HTTP ETAs were 48.479846627694684 and 48.79816394489599 minutes. PowerShell truncated the cancellation response display, so the probability 0.01686109964128137 and flag 0 come from the container log. The three events below are separate from the 200-request benchmark.
+
+```text
+PS> docker exec zomato-eta-confidence cat /app/logs/predictions.jsonl
+```
+
+```jsonl
+{"timestamp":"2026-12-14T11:41:16.796400+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":48.479846627694684,"confidence":0.9575979830391932,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":43.80970899998715,"error":null}
+{"timestamp":"2026-12-14T11:41:16.813468+00:00","model_version":"sha256:0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0","endpoint":"/predict/cancel-risk","prediction":0,"confidence":0.01686109964128137,"confidence_kind":"positive_class_probability","latency_ms":12.332923999991863,"error":null}
+{"timestamp":"2026-12-14T11:41:18.105607+00:00","model_version":"sha256:82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189","endpoint":"/predict/eta","prediction":48.79816394489599,"confidence":0.7503852080123267,"confidence_kind":"eta_oof_within_10min_by_missingness","latency_ms":12.97870299998749,"error":null}
+```
+
+```text
+PS> docker exec zomato-eta-confidence python -m pip check
+No broken requirements found.
+Exit code 0.
+PS> docker stop zomato-eta-confidence
+zomato-eta-confidence
+PS> docker ps -a --filter "name=zomato-eta-confidence"
+No matching containers (header only).
+Host confidence JSON SHA-256 after container run: 3CB19B096DE3C3F20535A4BD5B591581303266B3FED8ED74561D14CCFDF38CD2
+```
+
+The `--rm` container disappeared after stopping. The run did not exercise in-container support inference or Linux OOF recalculation.
+
+### File integrity and historical context
+
+The student compared SHA-256 values with the temporary clone's pre-run snapshot after OOF reproduction and again after the API and monitoring checks. All 12 comparisons returned `Identical : True` at each checkpoint.
+
+| Protected files in the temporary clone | After OOF | After API and benchmark |
+|---|---|---|
+| `data/train.csv`, `data/test.csv` | Both identical | Both identical |
+| `models/eta_pipeline.joblib`, `models/cancel_pipeline.joblib`, `models/cancel_mlp.pt` | All three identical | All three identical |
+| `models/cancel_threshold.json`, `models/rag_threshold.json` | Both identical | Both identical |
+| `data/judge_human_scores.json` | Identical | Identical |
+| `reports/partB_eta_model.md`, `reports/partD_support_assistant.md` | Both identical | Both identical |
+| `scripts/partD_evaluate_retrieval.py`, `scripts/partD_rag.py` | Both identical | Both identical |
+
+The clone's final `git diff --check` exited 0 with informational line-ending warnings. Earlier numerical replay differences in the experiment CSV and Part C report stayed in the temporary clone.
+
+**Superseded baseline, 13 December 2026.** The earlier 200-request run recorded P50/P95/P99 of 6.376600/6.847550/7.501291 ms, and the earlier cached image took 4.3 seconds to build. Use the 14 December records above for the corrected service. The two runs were not a controlled experiment and do not identify the latency cost of confidence logging.
+
+**AI-use disclosure.** AI assisted with implementation and preparation of this log from the student's recorded runs. No additional experiments were run for documentation.
 
 ## Part E Task 5 — Drift detection
 
@@ -765,4 +736,6 @@ The numerical checks passed. The selection ratio triggered the disparity screen 
 
 ## Part E Task 7 — Version control and reproduction
 
-At main checkpoint `8df6157`, review of `git log main --format="%as|%s"` found 42 meaningful commits across 11 qualifying author dates (3–13 December 2026). The shortest subject had six words. This meets the 12-commit, eight-day and five-word minima. Final commits, remote publication and the [fresh-clone audit](../README.md) remain pending.
+At main checkpoint `8df6157`, review of `git log main --format="%as|%s"` found 42 meaningful commits across 11 qualifying author dates (3–13 December 2026). The shortest subject had six words. This meets the 12-commit, eight-day and five-word minima. The 14 December regression above used a temporary clone with local corrections.
+
+At `54309dc`, local Git history contains 46 commits across 12 author dates (3–14 December 2026). The rubric audit is complete. The current corrections still require final approval, publication and verification in the [published checkout](../README.md#final-fresh-clone-verification).
