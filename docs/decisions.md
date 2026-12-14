@@ -4,7 +4,7 @@
 
 **Context.** Validation and serving must use the same available information. Preparation time and refunds are known too late.
 
-**Decision.** Fit preprocessing and restaurant counts on training folds, retain the final training mapping and load the authenticated pipelines at startup.
+**Decision.** Fit preprocessing on training folds and preserve the training restaurant mapping in each deployed pipeline. For the separate ETA confidence calculation, rebuild the mapping within every fitting fold. Load the authenticated pipelines at startup.
 
 **Alternatives considered.** Global imputation before cross-validation could leak information. Reimplementing transformations in FastAPI creates a second path to maintain.
 
@@ -40,7 +40,17 @@
 
 **Consequences.** No per-customer trace is available. Storage access, retention, rotation and cross-worker aggregation require separate operational controls.
 
-Local checks matched 200 requests to 200 events. The rebuilt container logged both prediction routes. Neither exercise establishes sustained capacity. A storage failure can affect request handling.
+The corrected benchmark matched 200 successful requests to 200 events. The rebuilt container logged three more predictions across both routes. Neither exercise establishes sustained capacity. A storage failure can affect request handling.
+
+## 5. Log empirical ETA coverage by input availability
+
+**Context.** The monitoring requirement calls for numerical confidence. Lasso returns a delivery time, and imputation can conceal how much historical accuracy differs when distance or rider load is missing.
+
+**Decision.** Log the training-only out-of-fold fraction within ten minutes, inclusive, for the original input group. Use overall eligible coverage below 100 observations. Both cutoffs are operational choices. Keep the HTTP response unchanged and store only aggregate evidence in `models/eta_confidence.json`. Startup rejects a missing, invalid or incompatible file. Serving uses the saved values without reading training rows.
+
+**Alternatives considered.** A single rate would hide the 20.72 percentage point gap between complete and missing inputs. Test residuals must stay outside confidence estimation.
+
+**Consequences.** The existing Lasso and cancellation decision rule remain unchanged. The rates describe past group performance and cannot guarantee an individual delivery time. Reproduce and review the configuration with each model or reference change. See the [ETA card](model_card_eta.md) and [verification log](verification_log.md#part-e-task-4--structured-logging-and-metrics).
 
 ## Risk register
 
@@ -49,6 +59,7 @@ Qualitative assessments and suggested responsibilities are planning judgments. T
 | Risk | Assessment | Impact | Mitigation | Residual limitation | Proposed reviewer |
 |---|---|---|---|---|---|
 | Input drift | Plausible | Misleading ETAs and scores | Check PSI, KS and new labels | Single-bin promo PSI misses change | ML engineer |
+| Misinterpreted ETA confidence | Coverage 95.76% with both inputs, 75.04% with either missing | Overconfident promises | Monitor coverage by input availability on new labelled orders | Training-selected settings and changing input patterns limit generalization | ML engineer |
 | False flags | Observed | Unwanted contacts | Respect preferences and require review | Contact effectiveness unknown | Support lead |
 | Unequal city outcomes | Observed selection ratio 0.65708812 | Unequal contact burden or missed support | Collect representative labels and validate calibration and error trade-offs | Only 25–41 positives per city, causes uncertain | Model reviewer |
 | Synthetic-to-real gap | High uncertainty | Unexpected live errors | Validate prospectively before launch | New conditions can emerge | Data science lead |

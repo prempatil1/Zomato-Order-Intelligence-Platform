@@ -1,0 +1,53 @@
+{
+  "contract": {
+    "cv": {
+      "n_splits": 5,
+      "random_state": 42,
+      "shuffle": true
+    },
+    "estimator": {
+      "name": "Lasso",
+      "params": {
+        "alpha": 0.01778279410038923,
+        "copy_X": true,
+        "fit_intercept": true,
+        "max_iter": 50000,
+        "positive": false,
+        "precompute": false,
+        "random_state": null,
+        "selection": "cyclic",
+        "tol": 0.0001,
+        "warm_start": false
+      }
+    },
+    "fallback": "overall_below_minimum",
+    "method": "eta_oof_within_10min_by_missingness",
+    "minimum_group_size": 100,
+    "model_sha256": "82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189",
+    "restaurants_sha256_lf": "f72e23b27c5521a982e62f865a46e6a28c41c2af04d6e39a4904aa2c5b8c2631",
+    "schema_version": 1,
+    "tolerance_minutes": 10,
+    "train_sha256_lf": "00e17bb4d25310fac693d2bebc54a64cba72cacb88742595b17b18d3ea43919d"
+  },
+  "excluded_missing_weather": 193,
+  "groups": {
+    "complete": {
+      "count": 8726,
+      "coverage": 0.9575979830391932,
+      "covered": 8356,
+      "rmse_minutes": 4.900974105541263
+    },
+    "missing": {
+      "count": 649,
+      "coverage": 0.7503852080123267,
+      "covered": 487,
+      "rmse_minutes": 9.676905288874632
+    },
+    "overall": {
+      "count": 9375,
+      "coverage": 0.9432533333333334,
+      "covered": 8843,
+      "rmse_minutes": 5.370224562454606
+    }
+  }
+}

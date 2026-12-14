@@ -2,12 +2,15 @@
 from collections import deque
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
 from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
+
+from app.eta_confidence import METHOD as ETA_CONFIDENCE_KIND
 
 
 DEFAULT_LOG = Path(__file__).resolve().parents[1] / "logs" / "predictions.jsonl"
@@ -30,12 +33,15 @@ class Monitor:
         self._latencies = []
 
     def record(self, endpoint: str, version: str, elapsed: float, status: int,
-               result: tuple[float | int, float | None] | None) -> None:
+               result: tuple[float | int, float] | None) -> None:
         # Only endpoint code supplies result. Validation errors never reach it.
         success = status == 200 and result is not None
         error = None if success else ("validation" if status == 422 else "prediction")
         prediction, confidence = result if success else (None, None)
-        kind = "positive_class_probability" if endpoint == CANCEL else "unavailable_regression"
+        if success and (type(confidence) is not float or not math.isfinite(confidence)
+                        or not 0 <= confidence <= 1):
+            raise ValueError("Invalid prediction confidence")
+        kind = "positive_class_probability" if endpoint == CANCEL else ETA_CONFIDENCE_KIND
         entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "model_version": version, "endpoint": endpoint, "prediction": prediction,

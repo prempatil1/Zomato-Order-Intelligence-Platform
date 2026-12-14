@@ -19,7 +19,7 @@ Both predictors require the same ten keys. The API rejects extra fields, includi
 
 Validation checks whether a request is well formed. The API passes the validated row directly to the fitted pipeline for feature construction, imputation, encoding, scaling and prediction. Both models call the same embedded `src.features.build_features`, which uses the restaurant lookup in `data/restaurants.csv` and the saved frequency mapping for 240 restaurants across 9,568 training orders. Recounting a request batch would change the meaning of the frequency feature and could change the prediction for an identical order.
 
-The application lifespan verifies the trusted Part B joblib bytes against their published SHA-256 hashes and loads each pipeline once per worker. Joblib deserialization requires trusted artifacts. The version is `sha256:` followed by the full artifact digest. The ETA estimator is the Lasso selected as Lasso_13. The cancellation estimator is the default LogisticRegression. Both take 19 engineered columns through the fitted preprocessor to 30 transformed inputs. The service locates class 1 in the fitted classifier and applies the inclusive threshold rule from `models/cancel_threshold.json` (0.13). Responses retain full prediction precision.
+The application lifespan verifies the trusted Part B joblib bytes against their published SHA-256 hashes and loads each pipeline once per worker. Joblib deserialization requires trusted artifacts. The version is `sha256:` followed by the full artifact digest. The ETA estimator is the Lasso selected as Lasso_13. The cancellation estimator is the default LogisticRegression. Both take 19 engineered columns through the fitted preprocessor to 30 transformed inputs. The service locates class 1 in the fitted classifier and applies the inclusive threshold rule from `models/cancel_threshold.json` (0.13). Responses retain full prediction precision. The service also validates the saved ETA confidence configuration once per worker for Task 4 logging.
 
 ### Guarded support
 
@@ -146,9 +146,10 @@ Static inspection found exact pins for the imported third-party packages, with n
 
 ### Runtime files and startup
 
-Git exclusions govern tracking. The Docker context has a separate allow-list for Python modules under `app/`, `src/` and `guardrails/`, the requirements file and these runtime inputs:
+The Docker context uses a separate allow-list from Git. It includes the requirements file, Python modules under `app/`, `src/` and `guardrails/`, and the following runtime inputs.
 
 - Both Part B joblib pipelines, the saved cancellation rule and the restaurant lookup. Startup checks the artifact hashes and retains the inclusive 0.13 cancellation threshold.
+- The corrected Task 4 image also includes `mlops/monitoring.py`, `app/eta_confidence.py` and `models/eta_confidence.json`. It excludes the training CSV.
 - The RAG threshold configuration and its three fingerprint inputs, `help_center.json`, `golden_set.json` and `oos_questions.json`, plus the security classifier and RAG answer prompts.
 
 The working directory is `/app`. Starting Uvicorn with `python -m` makes that directory available for imports and resolves relative support paths. Uvicorn listens on `0.0.0.0:8000` inside the container. The local run publishes the port only on host loopback. Startup uses the saved predictors. Training, dataset generation and index construction remain separate workflows.
@@ -157,7 +158,7 @@ The build omits private development files, virtual environments, caches, downloa
 
 ### Verification and interpretation
 
-The student completed the Linux container checks recorded in docs/verification_log.md. The Docker-unavailable fallback was unused. BuildKit timings can overlap, so the total below comes directly from its completion line.
+The table records the original Task 2 Linux build before monitoring was added. Task 4 reports the later confidence regression. The student used Docker directly. BuildKit timings can overlap, so the total comes from its completion line.
 
 | Verification | Actual result |
 |---|---|
@@ -214,7 +215,7 @@ These checks support compatibility of the installed environment for the tested i
 
 The Docker build completed in 469.5 seconds. Dependency installation took 398.8 seconds, representing approximately 84.94 percent of the reported total build duration.
 
-Installing requirements before copying application source allows Docker to reuse the dependency layer when only application files change. The exact performance of a subsequent cached build was not measured.
+Installing requirements before copying application source lets Docker reuse the dependency layer when only application files change. The later Task 4 build reused this layer.
 
 The allow-list in .dockerignore limited the transferred build context to 212.44 kB. The resulting Docker image reported 3.25 GB of disk usage and 833 MB of content size. These metrics describe different aspects of the packaged image and should not be treated as interchangeable.
 
@@ -238,9 +239,9 @@ The diagnostic container was stopped and explicitly removed after verification, 
 
 The Python base image uses a moving minor-version tag. Its observed digest is recorded, but future builds may resolve a different patch-level base image.
 
-The current verification covers one Windows host using Docker Desktop and a Linux AMD64 container. Other processor architectures and fresh-clone environments remain unverified.
+The original packaging run covered one Windows host using Docker Desktop and a Linux AMD64 container. The later Task 4 regression used a temporary clone with the corrected files. Other processor architectures remain unverified.
 
-Future changes to imported serving modules or required runtime resources must also be reflected in the Dockerfile and its allow-list. In particular, subsequent monitoring integration may require the container to include new mlops modules.
+Changes to imported serving modules or required runtime resources must also be reflected in the Dockerfile and its allow-list.
 
 The current task demonstrates reproducible packaging instructions, successful Linux application startup and the required health response. Additional release gates, monitoring, drift detection and responsible AI checks remain separate tasks.
 
@@ -421,50 +422,62 @@ Structured monitoring, drift detection and responsible AI assessments remain sep
 
 ## Task 4 — Structured logging and metrics
 
-Only POST requests to `/predict/eta` and `/predict/cancel-risk` enter `logs/predictions.jsonl`. Middleware records one outcome in a finally block without reading request bodies. GET and support traffic stay outside the prediction log.
+### What ETA confidence measures
 
-| Allowed fields | Meaning |
+With both distance and rider load available, **95.76%** of out-of-fold ETAs were within ten minutes of the actual delivery time. When either input was missing, coverage was **20.72 percentage points lower** at **75.04%**. RMSE also rose from 4.90 to 9.68 minutes. Together these results show substantially weaker historical accuracy for the missing-input group. Imputation allows the service to return an ETA, but the customer should see a less precise estimate when either input is unavailable.
+
+| Group | Count | Covered | Coverage | RMSE (minutes) |
+|---|---:|---:|---:|---:|
+| Overall | 9375 | 8843 | 0.9432533333333334 | 5.370224562454606 |
+| Complete | 8726 | 8356 | 0.9575979830391932 | 4.900974105541263 |
+| Missing | 649 | 487 | 0.7503852080123267 | 9.676905288874632 |
+
+The offline runner used all 9,568 orders in the original, unimputed `data/train.csv`. It authenticated the saved Part B pipeline and cloned its selected Lasso configuration (`alpha=0.01778279410038923`). With `KFold(n_splits=5, shuffle=True, random_state=42)`, each fold learned restaurant frequencies, imputation, scaling, one-hot encoding and Lasso coefficients from its fitting rows alone. Every order received exactly one prediction from a fold that held it out. The production pipeline stayed unchanged. No test data, predictions or errors entered the confidence estimate.
+
+Coverage is the fraction of eligible orders whose absolute prediction error was **at most 10 minutes**, including exactly ten. The API requires weather, so 193 orders with missing weather participated in fitting and out-of-fold (OOF) prediction but were excluded from aggregation. The remaining 9,375 orders were grouped by the original values of `distance_km` and `rider_load`, before imputation. Complete means both are present. Missing means either or both are null. A group with fewer than 100 observations uses overall eligible coverage. Both groups exceeded that minimum and used their own rates.
+
+The ten-minute tolerance and 100-order minimum were operational choices fixed before measurement. The assignment requires a confidence value and leaves these choices open. Part B had already selected the hyperparameters using training data, so the estimates describe approximate internal performance without an independent nested cross-validation step. Group coverage gives neither a calibrated probability for an individual order nor a prediction interval or performance guarantee. The [Part B test metrics](partB_eta_model.md) remain the held-out evaluation.
+
+### Serving and prediction logs
+
+At startup the API checks `models/eta_confidence.json` against the authenticated ETA pipeline, its estimator settings and the restaurant reference. Missing, malformed or incompatible configuration stops startup. The API uses the saved group rates without reading training orders or refitting. ETA confidence appears only in telemetry. The HTTP response still contains just `eta_minutes` and `model_version`, and the cancellation response and inclusive 0.13 rule are unchanged.
+
+Middleware writes one JSON line per POST attempt to `/predict/eta` or `/predict/cancel-risk` in the Git-ignored `logs/predictions.jsonl`. GET and support requests stay outside the prediction log.
+
+| Allowed field | Recorded value |
 |---|---|
-| timestamp, model_version, endpoint | UTC completion timestamp with offset, verified model SHA-256 version and fixed route |
-| prediction | ETA minutes or saved binary cancellation flag, null on failure |
-| confidence, confidence_kind | Positive-class probability for cancellation, null with unavailable_regression for ETA or unavailable_error on failure |
-| latency_ms, error | Monotonic elapsed milliseconds and null, validation or prediction |
+| `timestamp` | UTC completion time with offset |
+| `model_version` | SHA-256 version of the verified model |
+| `endpoint` | Prediction route |
+| `prediction` | ETA minutes or binary cancellation flag, null on failure |
+| `confidence` | ETA group coverage or positive-class cancellation probability, null on failure |
+| `confidence_kind` | `eta_oof_within_10min_by_missingness` for ETA, `positive_class_probability` for cancellation, `unavailable_error` on failure |
+| `latency_ms` | Elapsed milliseconds measured with a monotonic clock |
+| `error` | Null on success, otherwise `validation` or `prediction` |
 
-The cancellation score is compared inclusively with 0.13. It estimates cancellation risk, not the probability that the flag is correct. Part B's segment RMSE describes groups and cannot supply calibrated uncertainty for one ETA. No proxy percentage is inferred. The allow-list omits identifiers, checkout fields, headers, secrets, exception text and support content. Non-finite JSON numbers are rejected.
+The cancellation probability estimates the risk of cancellation. It does not measure how likely the binary decision is to be correct. The allow-list excludes request bodies, identifiers, checkout fields, headers, credentials, exception messages and support content. Group rates can indirectly indicate input availability, so log access and retention still need controls.
 
-A process-local lock serializes appends and updates. Successful predictions and errors are counted separately, including one error per rejected 422 request. The gauge divides the sum of the last 100 successful cancellation flags by the number available and is null before the first. The in-memory distribution contains all prediction attempts from middleware entry through response creation or failure, excluding the log write, network and client processing. This single-worker design needs writable storage and a retention plan for longer runs. Restarts reset metrics and workers do not aggregate them.
+A process-local lock serializes appends and metric updates. The monitor counts successful predictions and errors separately, including one error per rejected 422 request. Its gauge is the flagged share of the last 100 successful cancellation predictions, using the available count until the window fills and null before the first. The latency distribution covers attempts through response creation or failure, excluding network transport, client processing and the log write. Restarts reset metrics. Workers do not aggregate them. Sustained use requires writable storage and limits on log and latency retention.
 
-The [benchmark procedure](../docs/verification_log.md) isolates error checks and measures 100 valid predictions per route sequentially with TestClient. P99 exposes slow requests near the upper tail that a mean can hide. With 200 requests that estimate depends heavily on a few observations.
+### Corrected monitoring benchmark
 
-| Batch | P50 ms | P95 ms | P99 ms |
-|---|---|---|---|
-| 200 requests | 6.376600 | 6.847550 | 7.501291 |
+The student ran sequential TestClient requests after startup in a temporary Windows clone on 14 December 2026. The benchmark used the first 100 test orders with complete checkout fields, once per route. It checked serving behavior after the training-only estimates were fixed.
 
-### Local benchmark interpretation
+| ETA | Cancellation risk | Successes | Errors | JSON records | Flagged | Gauge | P50 ms | P95 ms | P99 ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 100 | 200 | 0 | 200 | 16 | 16% | 13.016650 | 15.208320 | 15.865977 |
 
-The monitoring integration recorded 200 successful prediction requests, consisting of 100 ETA and 100 cancellation-risk requests, without benchmark errors. The 200 recorded events matched the number of measured requests. Separate supplemental checks exercised invalid input, prediction exceptions and exclusion of non-prediction traffic.
+All 100 ETA responses exactly matched direct production-pipeline predictions. The logged scores matched the saved configuration. Separate checks passed for missing distance, missing rider load and both missing, as well as validation errors, prediction exceptions, traffic exclusion and privacy. Those checks used separate logs and counters outside the timing population.
 
-The last-100 cancellation gauge was 16%, because 16 of the 100 measured cancellation predictions were flagged. This is the observed flag share in the selected benchmark sample, not the underlying cancellation prevalence or an estimate of the production cancellation rate.
+The gauge measures the share of requests flagged. Actual cancellation outcomes are unknown at checkout. P99 reveals slow responses that the average can conceal, though a few observations strongly influence it in a batch of 200. Sequential local timings cannot establish concurrent throughput or isolate the effect of the confidence change across separate runs.
 
-The observed P50, P95 and P99 latencies were 6.376600, 6.847550 and 7.501291 milliseconds. P99 matters because it describes upper-tail latency and can expose slow requests that the average conceals.
+### API and Docker regression
 
-These measurements came from sequential local TestClient requests after application startup. They exclude network transport, logging write time and client processing and do not establish production throughput or concurrent-load performance. A P99 estimate based on 200 observations is also sensitive to a small number of slow requests.
+The [verification log](../docs/verification_log.md#part-e-task-4--structured-logging-and-metrics) includes the first 20 benchmark lines and three separate container records. The five-order API regression reproduced every flag with maximum absolute differences of 0.0 minutes for ETA and 2.220446049250313e-16 for cancellation probability. Ten invalid checkouts returned HTTP 422. Support checks covered generation, injection blocking and simulated missing-resource refusal.
 
-The prediction log uses an explicit field allow-list. The published records contain model identities, timestamps, prediction outputs, confidence information, latency and sanitized error status without raw checkout fields, customer identifiers, credentials or support conversations.
+The Docker retry reused cached dependencies. Health and dependency checks passed. The packaged confidence file matched the host SHA-256 and the image excluded `data/train.csv`. The two ETA requests returned 48.479846627694684 minutes with complete inputs and 48.79816394489599 minutes with missing distance. The logs selected the corresponding group rates and recorded cancellation probability 0.01686109964128137 with flag 0. All three records had null errors. The student did not run support inference or recompute OOF estimates inside the Linux container.
 
-The cancellation confidence field contains the model's positive-class probability, not a calibrated probability that the binary decision is correct. The ETA confidence field is null because the saved regression pipeline does not provide defensible calibrated individual confidence. The explicit unavailable_regression marker avoids inventing precision.
-
-This null representation is an acknowledged interpretation of the assignment's confidence-value requirement. A future numerical regression confidence field would require a justified, separately validated uncertainty method.
-
-The process-local monitor maintains counters, a rolling cancellation gauge and observed latency values. Metrics reset on restart and do not aggregate across workers. The latency history and log storage require retention and capacity controls before sustained production use. Writable logging storage is necessary; storage failures may affect request handling.
-
-AI assisted with implementation planning, source review and drafting this interpretation from student-executed evidence. No additional measurements were fabricated. The interpretation remains subject to student review and understanding.
-
-### Regression and container verification
-
-The [verification log](../docs/verification_log.md) contains all 20 benchmark samples and two separate Docker records. The post-integration API check reproduced five flags and had maximum absolute differences of 0.0 minutes and 2.220446049250313e-16 in cancellation probability. Ten invalid requests returned HTTP 422. Support exercised generation, injection blocking and missing-resource refusal.
-
-After the stopped engine was started, the updated Linux AMD64 build reused the dependency layer and included monitoring. Health and pip check passed. The synthetic request returned ETA 48.479846627694684 minutes and cancellation probability 0.01686109964128137 (flag 0 at 0.13). Logged latencies were 21.00183999999672 and 10.243828000000121 ms. Both errors were null. Container support inference remains untested.
+**AI-use disclosure.** AI assisted with implementation, source review and drafting this section from student-executed measurements. The interpretation remains subject to student review.
 
 ## Task 5 — Drift detection
 

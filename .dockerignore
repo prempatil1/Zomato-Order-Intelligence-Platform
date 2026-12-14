@@ -7,6 +7,7 @@
 !src/*.py
 !guardrails/*.py
 !models/eta_pipeline.joblib
+!models/eta_confidence.json
 !models/cancel_pipeline.joblib
 !models/cancel_threshold.json
 !models/rag_threshold.json

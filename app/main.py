@@ -22,6 +22,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer
 
 from app import rag, retrieval, triage
+from app.eta_confidence import ETA_SHA, RESTAURANTS_SHA, csv_sha256, load_config, select_confidence
 from app.safe_support import safe_answer
 from guardrails.input_guard import check_input, harmful_content, keyword_check
 from mlops.monitoring import install_monitoring
@@ -29,7 +30,6 @@ from src.features import ATTRIBUTES, CATEGORICAL, INPUTS, NUMERIC, RESTAURANTS, 
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "models"
-ETA_SHA = "82b5427f29130cbc1fc97915feee12521205b31d370a6bf84e8a6f9b01f91189"
 CANCEL_SHA = "0b4a4445dfe94e27bb50b44240e03bd8756aa55a12261c8e89d150dfff8c6ab0"
 
 
@@ -109,6 +109,15 @@ async def lifespan(application: FastAPI):
     except (OSError, ValueError) as exc:
         raise RuntimeError("Required restaurant feature lookup is missing or incompatible") from exc
     eta = load_predictor("eta", ETA_SHA, "Lasso")
+    try:
+        if csv_sha256(RESTAURANTS) != RESTAURANTS_SHA:
+            raise ValueError("Restaurant reference fingerprint mismatch")
+        config = load_config(MODELS / "eta_confidence.json", eta.version,
+                             eta.pipeline.named_steps["model"].get_params(deep=False))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Cannot initialize models/eta_confidence.json: {exc}. "
+                           "Verify the offline artifact before starting the API.") from exc
+    application.state.eta_groups = config["groups"]
     cancel = load_predictor("cancel", CANCEL_SHA, "LogisticRegression")
     try:
         contract = json.loads((MODELS / "cancel_threshold.json").read_bytes())
@@ -163,7 +172,8 @@ def predict_eta(order: Checkout, request: Request):
     eta = float(model.pipeline.predict(order.frame())[0])
     if not math.isfinite(eta):
         raise HTTPException(500, "Invalid ETA prediction")
-    request.state.prediction_result = (eta, None)
+    confidence = select_confidence(request.app.state.eta_groups, order.distance_km, order.rider_load)
+    request.state.prediction_result = (eta, confidence)
     return {"eta_minutes": eta, "model_version": model.version}
 
 
