@@ -582,7 +582,9 @@ def write_statistical_report(results: StatisticalTestResults, path: Path) -> Non
             "",
             _markdown_table(expected_adequacy),
             "",
-            str(results.chi_square_test["business_sentence"]),
+            f"{results.chi_square_test['business_sentence']} "
+            "The chi-square test does not control for other factors, such as order value and "
+            "customer behaviour, so an observed association alone cannot establish causation.",
             "",
             "## 4. 95% confidence interval for mean delivery time",
             "",

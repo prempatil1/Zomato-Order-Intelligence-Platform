@@ -85,7 +85,7 @@ The data do not provide sufficient evidence that the five cities' delivery-time 
 |-----------------------------:|:--------------------------------------|:-------------------------------------------------|
 |                59.6688963211 | True                                  | The usual expected-frequency check is satisfied. |
 
-The data provide evidence of an association between payment mode and cancellation; this association does not prove that payment mode causes cancellation.
+The data provide evidence of an association between payment mode and cancellation; this association does not prove that payment mode causes cancellation. The chi-square test does not control for other factors, such as order value and customer behaviour, so an observed association alone cannot establish causation.
 
 ## 4. 95% confidence interval for mean delivery time
 

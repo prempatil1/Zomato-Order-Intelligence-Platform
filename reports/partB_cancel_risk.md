@@ -554,5 +554,3 @@ The neural challenger can reuse `pipeline[:-1].transform(checkout_rows)`. The fi
 **Never load a model artefact from an untrusted source.** Joblib uses pickle-based serialization and can execute code while loading.
 
 Task 16 checks passed. Part B Stage 2 verification is complete.
-
-Part B Stage 3 remains pending.

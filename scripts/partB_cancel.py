@@ -1101,7 +1101,6 @@ def publish_cancel_pipeline(pipeline: Pipeline, winner: str, freq_counts: dict, 
         "**Never load a model artefact from an untrusted source.** Joblib uses pickle-based serialization "
         "and can execute code while loading.", "",
         "Task 16 checks passed. Part B Stage 2 verification is complete.", "",
-        "Part B Stage 3 remains pending.", "",
     ]
 
 
