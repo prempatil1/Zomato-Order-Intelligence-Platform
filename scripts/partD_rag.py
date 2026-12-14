@@ -5,6 +5,7 @@ import json
 import random
 import re
 from dataclasses import asdict
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -66,7 +67,111 @@ def sweep(golden: list[float], oos: list[float]) -> tuple[list[dict], float]:
     return rows, best["Threshold"]
 
 
+SIMILARITY_ATOL = Decimal("1e-6")
+SWEEP = tuple(Decimal(str(t)) for t in rag.THRESHOLDS)
+OUTCOME_KEYS = {
+    "question", "group", "gate_allowed", "answer", "refused", "refusal_reason",
+    "top_dense_similarity", "threshold", "retrieval_method", "source_ids", "context",
+    "generation_invoked", "raw_generation",
+}
+
+
+def _strict_json(data: str | bytes):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return result
+
+    def invalid(value):
+        raise ValueError(f"Invalid JSON number: {value}")
+
+    return json.loads(data, object_pairs_hook=unique, parse_float=Decimal, parse_constant=invalid)
+
+
+def _same_settings(saved, calibrated) -> bool:
+    """Match the generated config schema too: a count of 20.0 is not a JSON integer."""
+    if type(saved) is not type(calibrated):
+        return False
+    if isinstance(saved, dict):
+        return saved.keys() == calibrated.keys() and all(
+            _same_settings(saved[k], calibrated[k]) for k in saved
+        )
+    if isinstance(saved, list):
+        return len(saved) == len(calibrated) and all(map(_same_settings, saved, calibrated))
+    return saved == calibrated
+
+
+def _review_parts(evidence: str) -> tuple[tuple, list[Decimal]]:
+    """Validate both representations before excluding the two copies of each score."""
+    before, block, after = re.split(r"^```jsonl\n(.*?)\n```$", evidence, flags=re.M | re.S)
+    prefix, section = before.split("\n\n### Question-level gate decisions\n\n")
+    section, outcomes = section.split("\n\n### Actual assistant outcomes\n\n")
+    description, table = section.split("\n\n")
+    lines = block.split("\n")
+    if len(lines) != 24:
+        raise ValueError("Expected 24 assistant outcomes")
+
+    questions_seen, oos_ids = set(), set()
+    fixed_lines, scores, decisions = [], [], []
+    for i, line in enumerate(lines):
+        row = _strict_json(line)
+        golden = i < 16
+        keys = OUTCOME_KEYS | ({"expected_doc_id"} if golden else {"id", "domain"})
+        if not isinstance(row, dict) or set(row) != keys:
+            raise ValueError("Unexpected Task 4 outcome schema")
+        question, group = row["question"], row["group"]
+        if not isinstance(question, str) or not question.strip() or question.strip().casefold() in questions_seen:
+            raise ValueError("Missing or duplicate question")
+        questions_seen.add(question.strip().casefold())
+        if golden:
+            if group != "golden" or not isinstance(row["expected_doc_id"], str) or not row["expected_doc_id"]:
+                raise ValueError("Invalid golden record")
+        else:
+            if group not in ("near", "far") or row["domain"] != group or row["id"] not in REASONS:
+                raise ValueError("Invalid OOS record")
+            oos_ids.add(row["id"])
+
+        score, threshold = row["top_dense_similarity"], row["threshold"]
+        if type(score) not in (Decimal, int) or not -1 <= score <= 1 or threshold not in SWEEP:
+            raise ValueError("Invalid cosine or threshold")
+        allowed = score >= threshold
+        if row["gate_allowed"] is not allowed or row["generation_invoked"] is not allowed:
+            raise ValueError("Inconsistent gate decision")
+        decisions.append({"Question": question, "Group": group, "Dense cosine": float(score),
+                          "Gate": "allow" if allowed else "refuse",
+                          "Gate correct": "yes" if allowed == golden else "no"})
+        # Compare the original JSON text verbatim except for this validated number.
+        fixed, count = re.subn(r'("top_dense_similarity"\s*:\s*)[-+0-9.eE]+', r'\1<score>', line)
+        if count != 1:
+            raise ValueError("Ambiguous score field")
+        fixed_lines.append(fixed)
+        scores.append(Decimal(score))
+
+    # Re-render exactly as calibrate() does, including row order and eight-decimal rounding.
+    if oos_ids != set(REASONS) or table != pd.DataFrame(decisions).to_markdown(index=False, floatfmt=".8f"):
+        raise ValueError("Incomplete OOS set or inconsistent decision table")
+    return (prefix, description, outcomes, fixed_lines, after), scores
+
+
+def _equivalent_task4(previous: str, current: str) -> bool:
+    try:
+        old_fixed, old_scores = _review_parts(previous)
+        new_fixed, new_scores = _review_parts(current)
+        return old_fixed == new_fixed and all(
+            abs(a - b) <= SIMILARITY_ATOL and all((a >= t) == (b >= t) for t in SWEEP)
+            for a, b in zip(old_scores, new_scores, strict=True)
+        )
+    except (ValueError, TypeError, InvalidOperation, OverflowError, RecursionError):
+        return False
+
+
 def with_task4(original: bytes, evidence: str) -> bytes:
+    return _task4_update(original, evidence)[0]
+
+
+def _task4_update(original: bytes, evidence: str) -> tuple[bytes, bool]:
+    """Return the publication bytes and whether the original interpretation was reviewed."""
     headings = list(re.finditer(rb"^## [^\r\n]+", original, re.MULTILINE))
     names = [h.group().decode("utf-8") for h in headings]
     if names[:3] != PRIOR or any(names.count(h) != 1 for h in PRIOR):
@@ -84,14 +189,16 @@ def with_task4(original: bytes, evidence: str) -> bytes:
         if previous.count(marker) != 1:
             raise ValueError("Task 4 interpretation boundary changed. Review before publishing.")
         old, interpretation = previous.split(marker)
-        if interpretation != PENDING and old != evidence:
+        if interpretation != PENDING:
+            if old == evidence or _equivalent_task4(old, evidence):
+                return original, True
             raise ValueError("Measured evidence changed. Existing student interpretation requires re-review.")
     nl = b"\r\n" if b"\r\n" in original else b"\n"
     prefix, suffix = original[:start], original[end:]
     if not prefix.endswith(nl * 2):
         prefix += nl if prefix.endswith(nl) else nl * 2
     section = (evidence + marker + interpretation).encode().replace(b"\n", nl)
-    return prefix + section + nl + (nl + suffix if suffix else b"")
+    return prefix + section + nl + (nl + suffix if suffix else b""), False
 
 
 def calibrate() -> tuple[dict, str, str]:
@@ -127,6 +234,8 @@ def calibrate() -> tuple[dict, str, str]:
     assert sum(d["Gate correct"] == "yes" for d in decisions) == chosen["Correct"]
     assert sum(r["generation_invoked"] for r in records) == chosen["Golden allowed"] + 8 - chosen["OOS refused"]
     ties = [r["Threshold"] for r in rows if r["Correct"] == chosen["Correct"]]
+    non_abstaining = sum(r["group"] == "golden" and r["generation_invoked"] and not r["refused"]
+                         for r in records)
     summary = (f"Selected threshold {threshold:.2f}: {chosen['Golden allowed']}/16 golden allowed, "
                f"{chosen['OOS refused']}/8 OOS refused, {chosen['Correct']}/24 correct gate decisions. "
                f"Thresholds attaining the maximum count: {ties}. The lowest wins.")
@@ -142,20 +251,23 @@ def calibrate() -> tuple[dict, str, str]:
                 "evidence and acknowledge missing information. Decoding is greedy with one beam and "
                 f"at most {rag.MAX_NEW_TOKENS} new tokens. Only the continuation is decoded.",
                 "### Fixed out-of-scope set",
-                "Each JSON record has a unique id, question and domain (near or far). The questions were "
-                "proposed with AI assistance before calibration and await student review. Scope was assessed "
-                "against all 18 policy texts independently of similarity.",
+                "Each JSON record has a unique id, question and domain (near or far). AI assisted with drafting "
+                "the eight questions before calibration. The student reviewed and accepted all eight without "
+                "changes. Scope was assessed against all 18 policy texts independently of similarity.",
                 pd.DataFrame([{**r, "Outside corpus because": REASONS[r["id"]]} for r in oos]).to_markdown(index=False),
                 "### Threshold calibration",
-                "Each of the 24 dense rankings was computed once. Golden answered means permitted to "
-                "proceed to generation. It does not establish a correct answer. Combined rate is "
-                "(golden allowed + OOS refused)/24. Selection uses counts before rounding.",
+                "Each of the 24 dense rankings was computed once. For the sweep, a golden question counts as "
+                "allowed when it passes the similarity gate. The combined rate is (golden allowed + OOS "
+                "refused)/24. This measures gate decisions, not factual answer accuracy. Selection uses counts "
+                "before rounding.",
                 pd.DataFrame(rows).to_markdown(index=False, floatfmt=".8f"), summary,
                 "### Question-level gate decisions",
                 "Rows marked no identify incorrectly allowed or refused questions. The JSONL below retains "
                 "full-precision similarities for independent reconciliation.",
                 pd.DataFrame(decisions).to_markdown(index=False, floatfmt=".8f"),
                 "### Actual assistant outcomes",
+                f"At the selected threshold, {non_abstaining}/{len(golden)} golden questions received "
+                "non-abstaining answers. A generated answer can still contain factual errors.",
                 "Each record includes the exact context, sources, gate, generation flag, raw output and "
                 "returned answer. A recognizable model abstention has its own reason; other free-text "
                 "abstentions may need manual identification. Null raw output means generation was skipped.",
@@ -165,10 +277,144 @@ def calibrate() -> tuple[dict, str, str]:
                 "answerability. In Task 3 the expected policies for questions 1 and 5 ranked eighth and sixth, "
                 "outside the three-policy context. Neither a high score nor the prompt guarantees groundedness. "
                 "This small synthetic calibration set provides no independent real-world validation. "
-                "Answer correctness and groundedness await Task 6.",
+                "Task 6 evaluates the original golden answers for accuracy and groundedness.",
                 "Reproduce with `python -m scripts.partD_rag --check-only` and `python -m scripts.partD_rag`. "
                 "The measured configuration is stored in `models/rag_threshold.json`."]
     return config, "\n\n".join(sections), pd.DataFrame(rows).to_string(index=False) + "\n" + summary
+
+
+def _review_checks(original: bytes) -> None:
+    """Use a synthetic 16 + 8 batch, including a score exactly on every sweep boundary."""
+    original += b"## Task 6\n\nFrozen scores.\n"
+    scores = [0.672473669052124, 0.625, *rag.THRESHOLDS] + [0.6] * 12 + [0.1] * 4
+    rows, threshold = sweep(scores[:16], scores[16:])
+    assert threshold == 0.25
+    config = {"selected_threshold": threshold, "thresholds": list(rag.THRESHOLDS),
+              "combined_counts_in_threshold_order": [r["Correct"] for r in rows],
+              "retrieval_method": rag.METHOD, "input_sha256": {"fixture": "abc"}}
+    records = []
+    for i, score in enumerate(scores):
+        group = "golden" if i < 16 else "near" if i < 20 else "far"
+        label = {"expected_doc_id": "A"} if i < 16 else {"id": f"OOS-{i - 15:02}", "domain": group}
+        allowed = score >= threshold
+        outcome = (rag.AnswerResult("Answer", False, None, score, threshold, rag.METHOD,
+                                    ["A", "B", "C"], "Context", True, "Answer") if allowed else
+                   rag.AnswerResult(rag.REFUSAL, True, "below_dense_threshold", score, threshold,
+                                    None, [], "", False, None))
+        records.append({"question": f"Question {i}", **label, "group": group,
+                        "gate_allowed": allowed, **asdict(outcome)})
+
+    def render(batch):
+        decisions = [{"Question": r["question"], "Group": r["group"], "Dense cosine": r["top_dense_similarity"],
+                      "Gate": "allow" if r["gate_allowed"] else "refuse",
+                      "Gate correct": "yes" if r["gate_allowed"] == (r["group"] == "golden") else "no"}
+                     for r in batch]
+        return "\n\n".join([TITLE, pd.DataFrame(rows).to_markdown(index=False, floatfmt=".8f"),
+                            "Selected threshold 0.25", "### Question-level gate decisions", "Fixture.",
+                            pd.DataFrame(decisions).to_markdown(index=False, floatfmt=".8f"),
+                            "### Actual assistant outcomes", "Fixture.",
+                            "```jsonl\n" + "\n".join(json.dumps(r) for r in batch) + "\n```", "End."])
+
+    def changed(index, **fields):
+        batch = records.copy()
+        batch[index] = {**batch[index], **fields}
+        return render(batch)
+
+    baseline = render(records)
+    pending = with_task4(original, baseline)
+    reviewed = pending.replace(PENDING.encode(), b"Reviewed interpretation.")
+    noisy = changed(0, top_dense_similarity=scores[0] + 2**-23)
+    boundary = changed(1, top_dense_similarity=0.625001)
+    assert "0.67247367" in baseline and "0.67247379" in noisy
+    for nl in (b"\n", b"\r\n"):
+        saved = reviewed.replace(b"\n", nl)
+        for candidate in (baseline, noisy, boundary):
+            assert with_task4(saved, candidate) == saved
+    assert with_task4(pending, noisy) == pending.replace(baseline.encode(), noisy.encode())
+
+    def reject(candidate):
+        assert candidate != baseline
+        with np.testing.assert_raises_regex(ValueError, "re-review"):
+            with_task4(reviewed, candidate)
+
+    reject(changed(1, top_dense_similarity=0.6250011))
+    for i, cutoff in enumerate(rag.THRESHOLDS, 2):
+        reject(changed(i, top_dense_similarity=cutoff - 1e-7))
+    for key, value in {"answer": "Edited", "raw_generation": "Different", "source_ids": ["B", "A", "C"],
+                       "context": "Edited", "refused": True, "refusal_reason": "model_abstention",
+                       "gate_allowed": False, "generation_invoked": False, "threshold": 0.30,
+                       "retrieval_method": "dense", "expected_doc_id": "B", "extra": 0,
+                       "question": "Different question", "group": "far"}.items():
+        reject(changed(0, **{key: value}))
+    reject(changed(16, id="OOS-02"))
+    reject(changed(16, domain="far"))
+    table_row = next(line for line in noisy.splitlines() if line.startswith("| Question 0 "))
+    reject(noisy.replace(table_row + "\n", ""))
+    reject(noisy.replace(table_row, table_row + "\n" + table_row))
+    for old, new in (("0.67247379", "0.67247378"), ("Dense cosine", "Score"),
+                     ("Question 0", "Wrong row"), ("| allow", "| refuse"),
+                     ("Selected threshold 0.25", "Selected threshold 0.30"),
+                     ("20.00000000", "19.00000000"), ("0.83333333", "0.83333334"),
+                     ('"question":', '"question": "Duplicate", "question":'),
+                     ('"question":', 'invalid:')):
+        altered = noisy.replace(old, new, 1)
+        assert altered != noisy
+        reject(altered)
+    for token in ("true", "null", '"0.625"', "NaN", "Infinity", "-Infinity", "1e999"):
+        reject(baseline.replace('"top_dense_similarity": 0.625', '"top_dense_similarity": ' + token))
+    for batch in (records[:-1], records + records[:1], [records[0], *records[:-1]],
+                  [records[1], records[0], *records[2:]]):
+        reject(render(batch))
+    _publication_checks(original, baseline, noisy, reviewed, config)
+
+
+def _publication_checks(original, baseline, noisy, reviewed, config):
+    """Exercise the real publisher only against disposable, model-free files."""
+    with TemporaryDirectory() as tmp:
+        report = Path(tmp) / "report.md"
+        settings = Path(tmp) / "threshold.json"
+        with patch(f"{__name__}.REPORT", report), patch.object(rag, "CONFIG", settings):
+            report.write_bytes(original)
+            publish(original, None, baseline, config)
+            pending = report.read_bytes()
+            assert pending == with_task4(original, baseline)
+            publish(pending, settings.read_bytes(), noisy, config)
+            assert report.read_bytes() == with_task4(pending, noisy)
+
+            for nl in (b"\n", b"\r\n"):
+                saved = reviewed.replace(b"\n", nl)
+                raw = (json.dumps(config, sort_keys=True, indent=4) + "\n").encode().replace(b"\n", nl)
+                report.write_bytes(saved)
+                settings.write_bytes(raw)
+                publish(saved, raw, noisy, config)
+                counts = config["combined_counts_in_threshold_order"]
+                for change in ({"selected_threshold": 0.3}, {"input_sha256": {"fixture": "changed"}},
+                               {"combined_counts_in_threshold_order": [float(counts[0]), *counts[1:]]}):
+                    with np.testing.assert_raises_regex(ValueError, "re-review"):
+                        publish(saved, raw, baseline, {**config, **change})
+                assert report.read_bytes() == saved and settings.read_bytes() == raw
+
+            settings.write_bytes(raw + b" ")
+            with np.testing.assert_raises_regex(RuntimeError, "changed during calibration"):
+                publish(saved, raw, noisy, config)
+            assert settings.read_bytes() == raw + b" " and report.read_bytes() == saved
+            settings.write_bytes(raw)
+            report.write_bytes(saved + b"Concurrent edit")
+            with np.testing.assert_raises_regex(RuntimeError, "changed during calibration"):
+                publish(saved, raw, noisy, config)
+            assert report.read_bytes() == saved + b"Concurrent edit" and settings.read_bytes() == raw
+            report.write_bytes(pending)
+            replace = Path.replace
+
+            def fail_report(path, target):
+                if target == report:
+                    raise OSError("Simulated report failure")
+                return replace(path, target)
+
+            with patch.object(Path, "replace", fail_report), np.testing.assert_raises_regex(OSError, "Simulated"):
+                publish(pending, raw, noisy, config)
+            assert report.read_bytes() == pending and settings.read_bytes() == raw
+            assert not report.with_suffix(".task4.lock").exists()
 
 
 def lightweight_checks() -> None:
@@ -234,6 +480,7 @@ def lightweight_checks() -> None:
         with_task4(reviewed, evidence4 + " Changed.")
     with np.testing.assert_raises_regex(ValueError, "Ambiguous"):
         with_task4(updated + TITLE.encode(), evidence4)
+    _review_checks(original)
 
 
 def current_config() -> bytes | None:
@@ -244,9 +491,20 @@ def current_config() -> bytes | None:
 
 
 def publish(original: bytes, previous_config: bytes | None, evidence: str, config: dict) -> None:
-    updated = with_task4(original, evidence)
+    updated, reviewed = _task4_update(original, evidence)
     assert with_task4(updated, evidence) == updated
     payload = (json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    if reviewed:
+        # Compare every saved setting with the fresh calibration, without rewriting CRLF or indentation.
+        try:
+            matches = previous_config is not None and _same_settings(
+                _strict_json(previous_config), _strict_json(payload)
+            )
+        except (ValueError, InvalidOperation, RecursionError):
+            matches = False
+        if not matches:
+            raise ValueError("Reviewed Task 4 configuration changed or missing. Both artifacts require re-review.")
+        payload = previous_config
     # Serialize Task 4 publishers; also detect edits made while the model run was in progress.
     lock = REPORT.with_suffix(".task4.lock")
     with lock.open("x"):

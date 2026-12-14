@@ -112,6 +112,41 @@ def output_examples():
     return rows
 
 
+def check_output_links() -> None:
+    """Exercise additional link forms without adding rows to the eight published examples."""
+    unchanged = (0, 0, 0, 0)
+    removed = (0, 0, 0, 1)
+    cases = (
+        ("See //news.example.org/help.", "See [LINK_REMOVED].", removed),
+        ("See //support.example.com/help.", "See //support.example.com/help.", unchanged),
+        ("Visit example.net or news.example.org/a?b=2#faq.",
+         "Visit [LINK_REMOVED] or [LINK_REMOVED].", (0, 0, 0, 2)),
+        ("FTP://files.example.net/a git+ssh://example.org/repo",
+         "[LINK_REMOVED] [LINK_REMOVED]", (0, 0, 0, 2)),
+        ("ftp://support.example.com/file", "[LINK_REMOVED]", removed),
+        ("sub.support.example.com support.example.com.example.net fakesupport.example.com",
+         "[LINK_REMOVED] [LINK_REMOVED] [LINK_REMOVED]", (0, 0, 0, 3)),
+        ("//support.example.com@news.example.org //user:pass@support.example.com",
+         "[LINK_REMOVED] [LINK_REMOVED]", (0, 0, 0, 2)),
+        ("support.example.com:8443/help", "[LINK_REMOVED]", removed),
+        ("SUPPORT.EXAMPLE.COM/Help HTTPS://Support.Example.Com www.EXAMPLE.ORG",
+         "SUPPORT.EXAMPLE.COM/Help HTTPS://Support.Example.Com [LINK_REMOVED]", removed),
+        ("See (example.org/a(b)), [//example.net/help] and 'example.org'!",
+         "See ([LINK_REMOVED]), [[LINK_REMOVED]] and '[LINK_REMOVED]'!", (0, 0, 0, 3)),
+        ("first.last+help@news.example.org 0000000000 0000000000000000 example.net",
+         "[EMAIL_REDACTED] [PHONE_REDACTED] [CARD_REDACTED] [LINK_REMOVED]", (1, 1, 1, 1)),
+        ("Check the app. ZPOL-RF-01, e.g. INR 99.50, version 1.2.3 and 10 // 2.",
+         "Check the app. ZPOL-RF-01, e.g. INR 99.50, version 1.2.3 and 10 // 2.", unchanged),
+    )
+    for message, expected, counts in cases:
+        result = sanitize(message)
+        assert result.text == expected, (message, expected, result)
+        assert (result.emails, result.phones, result.cards, result.links_removed) == counts, result
+        repeated = sanitize(result.text)
+        assert repeated.text == result.text, (result, repeated)
+        assert (repeated.emails, repeated.phones, repeated.cards, repeated.links_removed) == unchanged
+
+
 def with_task5(original: bytes, evidence: str) -> bytes:
     """Replace only Task 5 machine evidence. Keep a student's interpretation tied to its evidence."""
     headings = list(re.finditer(rb"^## [^\r\n]+", original, re.M))
@@ -186,6 +221,7 @@ def lightweight_checks():
     discrepancies = [r for r in policy_examples() if not r["Match"]]
     assert not discrepancies, f"Harm policy discrepancies: {discrepancies}"
     assert len(output_examples()) == 8
+    check_output_links()
     assert sanitize("1"*17).text == "1"*17 and sanitize("9"*11).text == "9"*11
     assert sanitize("https://[broken").text == "[LINK_REMOVED]"
     assert sanitize("demo@www.example.org").text == "[EMAIL_REDACTED]"
@@ -207,6 +243,11 @@ def lightweight_checks():
     rag.assert_called_once_with(angry)
     assert allowed.outcome == "generated" and allowed.answer == "Contact [EMAIL_REDACTED]"
     assert allowed.source_ids == ["P"] and allowed.redactions["emails"] == 1 and not allowed.skipped
+    linked = replace(rag.return_value, answer="See //support.example.com/help or example.net.")
+    guarded = safe_answer(angry, screen=screen, retrieve=Mock(return_value=linked))
+    assert guarded.answer == "See //support.example.com/help or [LINK_REMOVED]."
+    assert guarded.source_ids == ["P"] and guarded.redactions["links_removed"] == 1
+    assert guarded.outcome == "generated" and not guarded.refused
     abstention = replace(rag.return_value, refused=True, refusal_reason="model_abstention", answer="I do not know.")
     rag.return_value = abstention
     assert safe_answer("refund", screen=screen, retrieve=rag).outcome == "model_abstention"
@@ -262,11 +303,17 @@ def evaluate():
              "miss paraphrases or misread quotations and have no clinical or production moderation validation.",
              pd.DataFrame(harmful).to_markdown(index=False),
              "### Output checks",
-             "The filter checks explicit HTTP(S) and www-prefixed links using parsed exact hostnames "
-             f"({', '.join(sorted(ALLOWED_HOSTS))}). Userinfo, ports and ambiguous authorities are rejected. "
-             "Links are filtered without network access. An approved host does not establish content safety. "
-             "Email addresses and contiguous 10- and 16-digit sequences in the remaining text are masked. "
-             "Counts exclude values inside removed links. Other forms of personal information may pass.",
+             "The eight examples below are the original evaluation set. The deterministic filter recognizes "
+             "HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes "
+             "such as FTP and Git+SSH. It permits only web links to an exact, case-insensitive hostname "
+             f"match ({', '.join(sorted(ALLOWED_HOSTS))}). It rejects other schemes, deceptive hostnames, credentials, "
+             "explicit ports and ambiguous authorities. It masks email addresses and contiguous 10- and "
+             "16-digit numbers after removing links. Counts exclude values inside removed links.",
+             "In a separate model-free run, the student verified 12 additional regression fixtures and one "
+             "mocked guarded response. The fixtures checked punctuation preservation and idempotency. These "
+             "checks leave the eight published examples unchanged. The filter can miss obfuscated links, "
+             "unusual domain forms and other personal-data formats. Dotted filenames may be mistaken for "
+             "links. An approved host does not guarantee safe content.",
              pd.DataFrame(outputs).to_markdown(index=False),
              "### Guarded workflow and verification",
              "safe_answer applies harm policy, keyword and classifier checks, the existing similarity-gated "

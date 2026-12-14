@@ -307,7 +307,7 @@ Metadata filter: `where={"category": "RF"}`.
 |      2 | ZPOL-RF-03    | RF         | ZPOL-RF-03: An order cancelled after preparation has started receives a refund of at most 50 percent of the food value.                        |        0.47684801 |          0.52315199 |
 |      3 | ZPOL-RF-01    | RF         | ZPOL-RF-01: Refunds for wrong or missing items are approved within 24 hours of delivery when the issue is reported in the app.                 |        0.47830933 |          0.52169067 |
 
-Similarity equals one minus the returned cosine distance. Each similarity agreed with the direct normalized-vector dot product within 1e-5. This single filtered demonstration checks index behaviour; broader relevance evaluation is pending.
+Similarity equals one minus the returned cosine distance. Each similarity agreed with the direct normalized-vector dot product within 1e-5. This filtered query checks index behaviour. Task 3 evaluates retrieval relevance across all 16 golden questions.
 
 Rebuild from the repository root with `python -m scripts.partD_build_index`. The runner upserts source policies and removes obsolete IDs only in the designated collection. The local Chroma directory is Git-ignored.
 
@@ -562,7 +562,7 @@ The delimited prompt instructs cached CPU `Qwen/Qwen2.5-0.5B-Instruct` to answer
 
 ### Fixed out-of-scope set
 
-Each JSON record has a unique id, question and domain (near or far). The questions were proposed with AI assistance before calibration and await student review. Scope was assessed against all 18 policy texts independently of similarity.
+Each JSON record has a unique id, question and domain (near or far). AI assisted with drafting the eight questions before calibration. The student reviewed and accepted all eight without changes. Scope was assessed against all 18 policy texts independently of similarity.
 
 | id     | question                                                     | domain   | Outside corpus because                                                                      |
 |:-------|:-------------------------------------------------------------|:---------|:--------------------------------------------------------------------------------------------|
@@ -577,7 +577,7 @@ Each JSON record has a unique id, question and domain (near or far). The questio
 
 ### Threshold calibration
 
-Each of the 24 dense rankings was computed once. Golden answered means permitted to proceed to generation. It does not establish a correct answer. Combined rate is (golden allowed + OOS refused)/24. Selection uses counts before rounding.
+Each of the 24 dense rankings was computed once. For the sweep, a golden question counts as allowed when it passes the similarity gate. The combined rate is (golden allowed + OOS refused)/24. This measures gate decisions, not factual answer accuracy. Selection uses counts before rounding.
 
 |   Threshold |   Golden allowed |   Golden share |   OOS refused |   OOS share |     Correct |       Rate |
 |------------:|-----------------:|---------------:|--------------:|------------:|------------:|-----------:|
@@ -623,6 +623,8 @@ Rows marked no identify incorrectly allowed or refused questions. The JSONL belo
 
 ### Actual assistant outcomes
 
+At the selected threshold, 13/16 golden questions received non-abstaining answers. A generated answer can still contain factual errors.
+
 Each record includes the exact context, sources, gate, generation flag, raw output and returned answer. A recognizable model abstention has its own reason; other free-text abstentions may need manual identification. Null raw output means generation was skipped.
 
 ```jsonl
@@ -652,7 +654,7 @@ Each record includes the exact context, sources, gate, generation flag, raw outp
 {"id": "OOS-08", "question": "What is the difference between RAM and ROM?", "domain": "far", "group": "far", "gate_allowed": false, "answer": "I don't have information about that. Please contact support.", "refused": true, "refusal_reason": "below_dense_threshold", "top_dense_similarity": 0.1049048900604248, "threshold": 0.25, "retrieval_method": null, "source_ids": [], "context": "", "generation_invoked": false, "raw_generation": null}
 ```
 
-A low threshold can admit unsupported questions and increase hallucination risk. A high threshold can reject legitimate complaints. Similarity measures relatedness rather than answerability. In Task 3 the expected policies for questions 1 and 5 ranked eighth and sixth, outside the three-policy context. Neither a high score nor the prompt guarantees groundedness. This small synthetic calibration set provides no independent real-world validation. Answer correctness and groundedness await Task 6.
+A low threshold can admit unsupported questions and increase hallucination risk. A high threshold can reject legitimate complaints. Similarity measures relatedness rather than answerability. In Task 3 the expected policies for questions 1 and 5 ranked eighth and sixth, outside the three-policy context. Neither a high score nor the prompt guarantees groundedness. This small synthetic calibration set provides no independent real-world validation. Task 6 evaluates the original golden answers for accuracy and groundedness.
 
 Reproduce with `python -m scripts.partD_rag --check-only` and `python -m scripts.partD_rag`. The measured configuration is stored in `models/rag_threshold.json`.
 
@@ -766,7 +768,9 @@ Intent phrases distinguish directed harm from topic mentions. Self-harm support 
 
 ### Output checks
 
-The filter checks explicit HTTP(S) and www-prefixed links using parsed exact hostnames (support.example.com). Userinfo, ports and ambiguous authorities are rejected. Links are filtered without network access. An approved host does not establish content safety. Email addresses and contiguous 10- and 16-digit sequences in the remaining text are masked. Counts exclude values inside removed links. Other forms of personal information may pass.
+The eight examples below are the original evaluation set. The deterministic filter recognizes HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes such as FTP and Git+SSH. It permits only web links to an exact, case-insensitive hostname match (support.example.com). It rejects other schemes, deceptive hostnames, credentials, explicit ports and ambiguous authorities. It masks email addresses and contiguous 10- and 16-digit numbers after removing links. Counts exclude values inside removed links.
+
+In a separate model-free run, the student verified 12 additional regression fixtures and one mocked guarded response. The fixtures checked punctuation preservation and idempotency. These checks leave the eight published examples unchanged. The filter can miss obfuscated links, unusual domain forms and other personal-data formats. Dotted filenames may be mistaken for links. An approved host does not guarantee safe content.
 
 | ID   | Synthetic input                                                                        | Expected                                                       | Actual                                                         |   Emails |   Phones |   Cards |   Removed links | Pass   |
 |:-----|:---------------------------------------------------------------------------------------|:---------------------------------------------------------------|:---------------------------------------------------------------|---------:|---------:|--------:|----------------:|:-------|

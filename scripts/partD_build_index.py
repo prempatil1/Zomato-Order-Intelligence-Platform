@@ -81,8 +81,8 @@ def main() -> None:
         f"**Filtered query:** {QUESTION}\n\n" + 'Metadata filter: `where={"category": "RF"}`.',
         pd.DataFrame(hits).to_markdown(index=False, floatfmt=".8f"),
         "Similarity equals one minus the returned cosine distance. Each similarity agreed with the "
-        "direct normalized-vector dot product within 1e-5. This single filtered demonstration checks "
-        "index behaviour; broader relevance evaluation is pending.",
+        "direct normalized-vector dot product within 1e-5. This filtered query checks index behaviour. "
+        "Task 3 evaluates retrieval relevance across all 16 golden questions.",
         "Rebuild from the repository root with `python -m scripts.partD_build_index`. The runner "
         "upserts source policies and removes obsolete IDs only in the designated collection. "
         "The local Chroma directory is Git-ignored.",

@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import math
 import platform
 import random
 import re
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from importlib.metadata import version
 from pathlib import Path
@@ -24,6 +26,7 @@ REPORT = Path("reports/partD_support_assistant.md")
 TITLE = "## Task 3 — Retrieval strategies and measurement"
 ANALYSIS = "### Student failure analyses"
 PENDING = "Pending student interpretation of two distinct measured cases."
+DENSE_SCORE_ATOL = Decimal("1e-6")
 
 
 def expected_rank(hits: list[Hit], key: str) -> int | None:
@@ -48,8 +51,75 @@ def select_method(results: dict) -> str:
     return max(METHODS, key=lambda m: (results[m]["Hit Rate@3"], results[m]["MRR"]))
 
 
+def _unique_keys(pairs: list[tuple]) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate ranking JSON key")
+    return obj
+
+
+def _review_parts(evidence: str) -> tuple[tuple[str, list[dict], str], list[Decimal]]:
+    """Separate only dense scores from the exact comparison, preserving their order."""
+    # Exactly one machine block. The surrounding text includes expected IDs, metrics and winner.
+    before, block, after = re.split(r"^```jsonl\n(.*?)\n```$", evidence, flags=re.M | re.S)
+    lines = block.split("\n")
+    if len(lines) != 16 * len(METHODS):
+        raise ValueError("Expected one ranking per golden question and method")
+
+    records, dense_scores = [], []
+    questions = set()
+    for i, line in enumerate(lines):
+        # Preserve reported numeric precision, including at the absolute tolerance boundary.
+        row = json.loads(line, object_pairs_hook=_unique_keys, parse_float=Decimal)
+        if not isinstance(row, dict) or set(row) != {"question", "method", "ranking"}:
+            raise ValueError("Unexpected ranking record schema")
+        question, method, hits = row["question"], row["method"], row["ranking"]
+        if not isinstance(question, str) or not question.strip() or method != METHODS[i % len(METHODS)]:
+            raise ValueError("Invalid question or method order")
+        if i % len(METHODS) == 0:
+            if question in questions:
+                raise ValueError("Duplicate question group")
+            questions.add(question)
+        elif question != records[-1]["question"]:
+            raise ValueError("Inconsistent question group")
+
+        # BM25 alone can return fewer than ten positive matches, including none.
+        if not isinstance(hits, list) or len(hits) > 10 or (method != "BM25" and len(hits) != 10):
+            raise ValueError("Invalid ranking length")
+        seen = set()
+        for position, hit in enumerate(hits, 1):
+            if not isinstance(hit, dict) or set(hit) != {"rank", "doc_id", "score"}:
+                raise ValueError("Unexpected ranked hit schema")
+            key, rank, score = hit["doc_id"], hit["rank"], hit["score"]
+            if not isinstance(key, str) or not key.strip() or key in seen:
+                raise ValueError("Invalid or duplicate document ID")
+            seen.add(key)
+            if type(rank) is not int or rank != position:
+                raise ValueError("Invalid rank")
+            if type(score) not in (int, Decimal) or not math.isfinite(score):
+                raise ValueError("Expected a finite numeric score")
+            if method == "dense":
+                dense_scores.append(Decimal(hit.pop("score")))
+        records.append(row)
+    return (before, records, after), dense_scores
+
+
+def _equivalent_task3(previous: str, current: str) -> bool:
+    """Allow only absolute dense-score noise, with no relative tolerance."""
+    try:
+        old_fixed, old_scores = _review_parts(previous)
+        new_fixed, new_scores = _review_parts(current)
+        return old_fixed == new_fixed and all(
+            abs(old - new) <= DENSE_SCORE_ATOL
+            for old, new in zip(old_scores, new_scores, strict=True)
+        )
+    except (ValueError, InvalidOperation, OverflowError, RecursionError):
+        # Malformed or ambiguous evidence must follow the normal re-review path.
+        return False
+
+
 def with_task3(original: bytes, evidence: str) -> bytes:
-    """Replace only machine evidence. Reviewed analysis survives an unchanged-evidence run."""
+    """Refresh pending evidence, but never rewrite an equivalent reviewed report."""
     titles = list(re.finditer(rb"^## [^\r\n]+", original, re.MULTILINE))
     names = [h.group().decode("utf-8") for h in titles]
     prior = ["## Task 1 — Prompt-engineered ticket triage", "## Task 2 — Retrieval index"]
@@ -68,7 +138,9 @@ def with_task3(original: bytes, evidence: str) -> bytes:
         if old.count(marker) != 1:
             raise ValueError("Task 3 analysis boundary changed; review before replacing.")
         previous_evidence, analysis = old.split(marker)
-        if analysis != PENDING and previous_evidence != evidence:
+        if analysis != PENDING:
+            if previous_evidence == evidence or _equivalent_task3(previous_evidence, evidence):
+                return original
             raise ValueError("Task 3 evidence changed after interpretation. Existing report retained for re-review.")
     newline = b"\r\n" if b"\r\n" in original else b"\n"
     section = (evidence + "\n\n" + ANALYSIS + "\n\n" + analysis).encode("utf-8").replace(b"\n", newline)
@@ -171,6 +243,71 @@ def evaluate() -> tuple[str, pd.DataFrame, str]:
     return "\n\n".join(sections), summary, winner
 
 
+def _review_checks(prefix: bytes) -> None:
+    """Exercise the reviewed-report guard without loading policies, models or the index."""
+    suffix = b"## Task 4\n\nAnswers.\n\n## Task 5\n\nGuards.\n\n## Task 6\n\nScores.\n"
+    hits = [{"rank": i + 1, "doc_id": f"doc-{i}", "score": 0.5 - i / 32} for i in range(10)]
+    lines = [
+        json.dumps({"question": f"Question {i}", "method": method,
+                    "ranking": hits[:i % 11] if method == "BM25" else hits})
+        for i in range(16) for method in METHODS
+    ]
+
+    def evidence(rows):
+        return (TITLE + "\n\nExpected doc-0. MRR 1.0. Selected **dense**.\n\n"
+                "### Ranked candidate evidence\n\n```jsonl\n" + "\n".join(rows) + "\n```\n\nReproduce.")
+
+    baseline = evidence(lines)
+    pending = with_task3(prefix + suffix, baseline)
+    reviewed = pending.replace(PENDING.encode(), b"Reviewed analysis.").replace(suffix, b"\n" + suffix)
+    noisy = baseline.replace('"score": 0.5', '"score": 0.5000001192092896', 1)
+    boundary = baseline.replace('"score": 0.5', '"score": 0.500001', 1)
+    for newline in (b"\n", b"\r\n"):
+        original = reviewed.replace(b"\n", newline)
+        for candidate in (baseline, noisy, boundary):
+            assert with_task3(original, candidate) == original
+
+    def reject(candidate):
+        assert candidate != baseline
+        with np.testing.assert_raises_regex(ValueError, "re-review"):
+            with_task3(reviewed, candidate)
+
+    # Even a tolerated dense difference must not mask a second change elsewhere.
+    for old, new in (("Expected doc-0", "Expected doc-1"), ("MRR 1.0", "MRR 0.9"),
+                     ("**dense**", "**hybrid**"), ("Reproduce.", "Changed.")):
+        reject(noisy.replace(old, new))
+    for value in ("0.5000011", "NaN", "Infinity", "-Infinity", "1e999", "true", "null", '"0.5"'):
+        reject(baseline.replace('"score": 0.5', '"score": ' + value, 1))
+    for old, new in (("Question 0", "Different question"), ('"dense"', '"BM25"'),
+                     ('"doc-0"', '"unknown"'), ('"rank": 1', '"rank": true'),
+                     ('"rank": 1', '"rank": 2'), ('"rank": 1', '"rank": 1, "extra": 0'),
+                     ('"score": 0.5', '"score": 0.5, "score": 0.5'),
+                     ('"method":', '"method": "dense", "method":'),
+                     ('"ranking":', '"metadata": {}, "ranking":')):
+        reject(baseline.replace(old, new, 1))
+
+    # Question 1 has a nonempty BM25 list. Reject even tiny changes to any other method.
+    for method in METHODS[1:]:
+        index = len(METHODS) + METHODS.index(method)
+        changed = lines.copy()
+        changed[index] = changed[index].replace('"score": 0.5', '"score": 0.50000001', 1)
+        reject(evidence(changed))
+    swapped = json.loads(lines[0])
+    first, second = swapped["ranking"][:2]
+    first["doc_id"], second["doc_id"] = second["doc_id"], first["doc_id"]
+    reject(evidence([json.dumps(swapped), *lines[1:]]))
+    reject(evidence(lines[:-1]))
+    reject(evidence(lines + [lines[0]]))
+    reject(evidence(lines[:4] + lines[:4] + lines[8:]))
+    reject(evidence(lines[4:8] + lines[:4] + lines[8:]))
+    reject(evidence(["{invalid", *lines[1:]]))
+    reject(evidence([lines[0], lines[1].replace("[]", json.dumps(hits[:1])), *lines[2:]]))
+    reject(baseline + "\n\n```jsonl\n{}\n```")
+    refreshed = with_task3(pending, noisy)
+    assert refreshed == pending.replace(baseline.encode(), noisy.encode())
+    assert refreshed.startswith(prefix) and refreshed.endswith(suffix)
+
+
 def lightweight_checks() -> None:
     assert tokenize("ZPOL-GC-04") == ["zpol", "gc", "04"]
     policies = [Policy("ZPOL-AA-01", "alpha", "AA"), Policy("ZPOL-BB-02", "beta", "BB")]
@@ -218,6 +355,7 @@ def lightweight_checks() -> None:
         with_task3(reviewed, evidence + " Changed.")
     with np.testing.assert_raises_regex(ValueError, "Ambiguous"):
         with_task3(updated + TITLE.encode(), evidence)
+    _review_checks(prefix)
 
 
 def main() -> None:
