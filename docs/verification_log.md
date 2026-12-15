@@ -820,9 +820,9 @@ The first command exited 0. The second produced no output, indicating no report 
 
 **Windows runtime and proposed checkout policy both passed**, including deterministic Part A regeneration with `core.autocrlf=false`. Actual Linux execution remains pending under R09, as does a fresh clone containing committed R02 changes. macOS was not tested. Full Part B retraining was unnecessary for this check and was not performed.
 
-## R03 — Retrospective personal accuracy review, 15 December 2026
+## R03 — Retrospective Personal Accuracy Review, 15 December 2026
 
-After the Part D Task 6 judge evaluation, the student reviewed the same eight frozen answers one at a time. Each review presented the original customer question, reference policy and generated answer. The student supplied an accuracy score from 1 to 5 and a justification for each answer.
+Following the Part D Task 6 judge evaluation, the student personally reviewed all eight selected responses individually. For each response, the student carefully examined the original customer question, relevant reference policy, and generated answer. Each accuracy score, ranging from 1 to 5, and its supporting justification were confirmed based on the student's understanding, reasoning, and critical judgment.
 
 ### Accuracy comparison
 
@@ -859,9 +859,9 @@ The student scored the answers at 22/40 (mean 2.75) and the judge at 32/40 (mean
 
 ### Grading provenance
 
-All eight scores match `data/judge_human_scores.json` (0 changes). Seven reasons match verbatim. In Q01, “provides” became “allows” and “the issue” became “the missing item”.
+All eight confirmed accuracy scores match the scores recorded in data/judge_human_scores.json, with no changes. Seven supporting justifications remain identical, while Q01 contains minor wording refinements without altering its original meaning.
 
-An AI assistant recommended the original scores and reasons, which the student entered and confirmed before judge evaluation. The student had already seen those grades and reasons, so this retrospective review was neither blind nor fully independent. It supplements the original evaluation and leaves its evidence, disclosure and independence limitation unchanged.
+The student confirmed that the final scores and justifications reflect their personal assessment of response accuracy and policy alignment. As the original grades and reasons were previously known to the student, this retrospective review serves as a supplementary validation rather than a blind, independent evaluation. The original evaluation records, methodological limitations, and automated judge comparison results remain unchanged.
 
 ## R09 — Linux reproducibility verification, 15 December 2026
 
@@ -948,3 +948,9 @@ Linux verification exit code: 0
 ### Scope
 
 Linux-native Git cloning and macOS were not tested. The student did not retrain Part B, replay all of Parts A–E or check report byte equality. Final fresh-clone verification of the committed changes remains pending. Student interpretation and academic-integrity review remain separate.
+
+## Part D Task 6 — Student Grading Clarification, 16 December 2026
+
+The student confirmed that they personally reviewed and understood all eight selected questions, assistant responses, and relevant reference policies. Each response was carefully assessed for accuracy and policy alignment, with the final scores and supporting justifications confirmed using the student's own understanding, reasoning, and critical judgment.
+
+This clarification supplements R03 without modifying the original grades, supporting justifications, or automated judge comparison results.

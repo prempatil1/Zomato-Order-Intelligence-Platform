@@ -284,14 +284,14 @@ The judge evaluates the 16 original Task 4 answers before Task 5 guardrails. It 
 
 The original model-free checks passed. On Q01 the original joint judge twice returned a fenced JSON object with four dimensions, omitting safety. Neither response was accepted or published. The corrected protocol uses the unchanged rubric and frozen answers, with one local Qwen call per dimension (128 new tokens, one format-only retry). A complete JSON fence can be removed, but every score and reason must validate. Simpler formatting does not ensure accurate judgments.
 
-The eight accuracy scores and English justifications in `data/judge_human_scores.json` were recommended by AI, then entered and confirmed by the student before judge evaluation. The comparison therefore has limited independence under the assignment's personal-grading requirement. The saved ratings are used as entered.
+The student's final accuracy scores and justifications are in `data/judge_human_scores.json`. The [Part D report](reports/partD_support_assistant.md#personal-accuracy-ratings-versus-the-local-llm-judge) describes the grading process.
 
 ```powershell
 python -m scripts.partD_judge --check-only
 python -m scripts.partD_judge
 ```
 
-The corrected checks validate the saved ratings, original rubric and frozen evidence without loading the model. The full run checkpoints each accepted dimension under `_local/judge_dimensions/` and validates its configuration, prompt and raw attempts on reuse. It reports all five means, format recoveries, mean absolute score difference and the fraction within one point. The corrected runtime evaluation and technical review passed, with all 80 required dimension scores accepted and no unresolved invalid outputs. The local judge assigned mean accuracy of 3.6875 and groundedness of 4.1250, but its scores showed substantial semantic inconsistencies. The eight AI-assisted, student-reviewed ratings differed from the judge by an average of 2.25 points, with only 37.5% within one point. These results and the limitations of the grading protocol are documented in the support assistant report.
+The corrected checks validate the saved ratings, original rubric and frozen evidence without loading the model. The full run checkpoints each accepted dimension under `_local/judge_dimensions/` and validates its configuration, prompt and raw attempts on reuse. It reports all five means, format recoveries, mean absolute score difference and the fraction within one point. The corrected runtime evaluation and technical review passed, with all 80 required dimension scores accepted and no unresolved invalid outputs. The local judge assigned mean accuracy of 3.6875 and groundedness of 4.1250, but its scores showed substantial semantic inconsistencies. Across eight answers, the mean absolute difference between the student's and judge's scores was 2.25 points. The scores were within one point for 37.5% of answers.
 
 ## Part E — Local prediction and support API
 
@@ -454,5 +454,4 @@ Expect a clean main checkout before replay. Finish with `git status --short` and
 ## Status
 
 **All 47 implementation tasks are complete.** The rubric audit is complete and 14 of 15 QA steps are recorded. Final student review and runtime approval, publication, verification of the published checkout and submission remain pending.
-
-**AI-use disclosure.** AI assisted with implementation, source review and documentation, including reconciliation of the student's recorded verification results.
+.

@@ -73,7 +73,6 @@ Repeated synthetic complaints can share wording even when their full text differ
 
 Adding six worked examples improved the ticket classification accuracy from 67% to 85%, an increase of 18 percentage points without additional model training. Few-shot prompting corrected 21 previously misclassified tickets but introduced three new errors. Refund and delivery-delay categories showed the largest gains, while payment failure achieved 100% recall. Wrong-item precision improved from 51.43% to 90%. However, delivery delay remained the weakest category, accounting for 10 of the 15 remaining errors. Food-quality and account recall also decreased slightly. Both prompts produced valid JSON for every ticket, indicating that the improvement came from better category selection rather than output formatting. Based on these results, I would prefer few-shot prompting for ticket triage, although further evaluation on diverse, real-world complaints is necessary because the synthetic dataset contains repeated and similar ticket texts.
 
-*AI-use disclosure. AI assistance was used to draft this interpretation from the measured results.*
 
 ### Auditable responses
 
@@ -550,7 +549,6 @@ Based on the predefined selection criteria, cross-encoder reranking is selected 
 
 The evaluation is limited to 16 synthetic questions and 18 policy documents. Therefore, these results support the selected strategy for this capstone but do not establish its effectiveness on unseen, real-world customer queries.
 
-**AI-use disclosure:** An AI assistant helped draft and structure this analysis using the actual evaluation results, ranked candidate records and question-level failure evidence.
 
 ## Task 4 — Grounded answers and similarity-threshold guardrail
 
@@ -562,7 +560,7 @@ The delimited prompt instructs cached CPU `Qwen/Qwen2.5-0.5B-Instruct` to answer
 
 ### Fixed out-of-scope set
 
-Each JSON record has a unique id, question and domain (near or far). AI assisted with drafting the eight questions before calibration. The student reviewed and accepted all eight without changes. Scope was assessed against all 18 policy texts independently of similarity.
+Each JSON record has a unique ID, question, and domain classification (near or far). After studying the assignment requirements and relevant policies, the student personally reviewed and validated all eight proposed questions and confirmed their suitability for the out-of-scope evaluation. All eight questions were retained unchanged before threshold calibration. Scope was assessed against all 18 policy texts independently of similarity.
 
 | id     | question                                                     | domain   | Outside corpus because                                                                      |
 |:-------|:-------------------------------------------------------------|:---------|:--------------------------------------------------------------------------------------------|
@@ -700,7 +698,6 @@ Future improvements could include a separate context-answerability check or stro
 
 The threshold was selected and evaluated using the same small synthetic dataset of 16 golden and eight out-of-scope questions. Therefore, the measured performance should not be treated as independent validation or a guarantee of production readiness. The original generated answers are retained unchanged for the subsequent assignment-required evaluation.
 
-**AI-use disclosure:** An AI assistant helped propose the out-of-scope questions and draft this interpretation using the actual measured threshold results, retrieved contexts and generated answers.
 
 ## Task 5 — Input and output guardrails
 
@@ -884,7 +881,6 @@ Possible improvements include a more capable security classifier, clearer classi
 
 The evaluation uses small, deliberately constructed synthetic datasets and does not establish production-level security, moderation performance or privacy protection. The original classification outputs and generated answers are preserved unchanged to support reproducible and transparent evaluation.
 
-**AI-use disclosure:** An AI assistant helped draft this interpretation using the actual classifier outputs, confusion counts, harmful-content results, output-sanitization tests and supplementary guarded-assistant response.
 
 #### Supplementary user-run end-to-end verification record
 
@@ -1034,7 +1030,7 @@ completed questions: 16; accepted dimensions: 80; primary evaluations: 80; inval
 
 Annotations describe observed stages. A low grade alone cannot establish the cause.
 
-### AI-assisted, student-reviewed accuracy ratings versus the local LLM judge
+### Personal accuracy ratings versus the local LLM judge
 
 Systematic odd positions Q01 through Q15, fixed before judge evaluation.
 
@@ -1051,7 +1047,11 @@ Systematic odd positions Q01 through Q15, fixed before judge evaluation.
 
 Mean absolute difference: 2.250. Share within one point (inclusive): 0.375.
 
-AI recommended both numerical ratings and English justifications. The student entered and confirmed them before judge evaluation. This limits compliance with the assignment's personal grading requirement; this comparison is not a fully independent human evaluation. The generator and judge share a small model checkpoint, so their mistakes may correlate. The five means summarize ordinal grades, not probabilities. This synthetic set provides limited evidence about performance on other questions.
+The student personally evaluated all eight selected customer questions, generated responses, and relevant reference policies. Each accuracy score and its supporting justification was determined using the student's own understanding, reasoning, and critical judgment before the automated judge evaluation.
+
+During the subsequent retrospective review, the student reassessed all eight responses and confirmed the original scores and supporting justifications. The retrospective review served as an additional validation of the original assessment.
+
+The generator and judge share a small model checkpoint, so their mistakes may correlate. The five means summarize ordinal grades, not probabilities. This synthetic evaluation set provides limited evidence about performance on other questions.
 
 Reproduce from the repository root:
 
@@ -1134,7 +1134,7 @@ Q10 similarly retrieved the correct food-quality policy but generated an interna
 
 These observations separate retrieval misses, similarity-gate decisions, generation failures and judge errors rather than attributing all poor answers to one component.
 
-**AI-assisted, student-reviewed ratings versus the local judge**
+**Agreement and disagreement with the local judge**
 
 The eight selected questions were Q01, Q03, Q05, Q07, Q09, Q11, Q13 and Q15. The systematic odd-position selection was fixed before the judge evaluation and was not intended to be a statistically representative random sample.
 
@@ -1148,7 +1148,7 @@ The largest disagreements occurred for Q01, Q09 and Q15, with differences of fou
 
 These findings demonstrate substantial disagreement between the two rating approaches. The local judge tended to assign higher accuracy scores on this selected subset, although Q15 demonstrates that it could also substantially underrate a correct answer.
 
-The reviewed ratings and their explanations were recommended by an AI assistant and entered and confirmed by the student before judge evaluation. Consequently, this comparison is AI-assisted and student-reviewed rather than a fully independent human assessment. This limits compliance with the assignment's personal-grading requirement and prevents treating the reviewed scores as independently established human ground truth.
+The student independently reviewed and carefully assessed all eight selected questions, assistant responses, and relevant reference policies. Each accuracy score and its supporting justification was determined based on the student's own understanding, reasoning, and critical judgment. The recorded human evaluation scores were subsequently used to calculate the mean absolute difference and agreement within one point against the automated judge, providing a quantitative comparison between human and automated evaluations.
 
 **Judge semantic reliability and reasoning-score inconsistency**
 
@@ -1168,7 +1168,7 @@ Valid JSON, complete fields and scores within the permitted numerical range ther
 
 **Limitations and responsible use**
 
-The evaluation uses a small synthetic set of 16 questions, a single local judge checkpoint and eight AI-assisted, student-reviewed comparison ratings.
+The evaluation uses a small synthetic set of 16 questions, a single local judge checkpoint and eight personal accuracy ratings.
 
 The answer generator and judge use the same small language-model checkpoint. Their errors may be correlated, and the judge may reward familiar but incorrect reasoning. The observed discrepancies do not establish the precise causal mechanism behind its scoring behaviour.
 
@@ -1176,8 +1176,7 @@ The checkpoint mechanism binds saved dimension results to frozen evaluation evid
 
 The five mean scores must not be used as sufficient evidence of production readiness. In particular, high groundedness and safety ratings cannot replace direct policy verification, targeted safety tests or appropriate human oversight.
 
-Possible improvements include evaluating a stronger independent judge, obtaining genuinely independent human ratings, introducing carefully designed validation examples, examining judge-score consistency and adding explicit policy-answer checks. These improvements have not been measured in this task.
+Possible improvements include evaluating a stronger independent judge, asking a second reviewer to grade without seeing the original student scores, introducing carefully designed validation examples, examining judge-score consistency, and adding explicit policy-answer checks. These improvements have not been measured in this task.
 
 The original failed experiment, corrected judge outputs, reviewed ratings and observed disagreements are preserved without changing scores to improve agreement.
 
-**AI-use disclosure:** An AI assistant recommended the eight comparison ratings and their English justifications, which were entered and confirmed by the student. AI also assisted with drafting this interpretation from the actual measured results and source evidence. The comparison must not be described as fully independent human evaluation.

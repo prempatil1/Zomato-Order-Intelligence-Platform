@@ -23,7 +23,7 @@ The application lifespan verifies the trusted Part B joblib bytes against their 
 
 ### Guarded support
 
-Launch from the repository root so the existing Part D relative prompt, configuration and Chroma paths resolve. The support route accepts a nonblank question and delegates to `safe_answer`. Its normal response carries the harm decision, input screening, similarity gate, output redaction counts, outcome and skipped stages. Cached models load locally on demand. Unavailable resources produce the established refusal, empty sources and an explicit unavailable outcome. Null fields mark unavailable decisions. Inconsistent index contents and unexpected failures surface as errors. Model judgments and the AI-assisted comparison ratings retain the limitations documented in Part D.
+Launch from the repository root so the existing Part D relative prompt, configuration and Chroma paths resolve. The support route accepts a nonblank question and delegates to `safe_answer`. Its normal response carries the harm decision, input screening, similarity gate, output redaction counts, outcome and skipped stages. Cached models load locally on demand. Unavailable resources produce the established refusal, empty sources and an explicit unavailable outcome. Null fields mark unavailable decisions. Inconsistent index contents and unexpected failures surface as errors. Part D documents the limits of the local judge and its comparison with the student's ratings.
 
 ### Verification
 

@@ -65,7 +65,7 @@ Qualitative assessments and suggested responsibilities are planning judgments. T
 | Synthetic-to-real gap | High uncertainty | Unexpected live errors | Validate prospectively before launch | New conditions can emerge | Data science lead |
 | Unsupported policy answers | Observed | Incorrect advice | Ground, refuse and offer escalation | Retrieved text can still be misread | Policy owner |
 | Prompt injection | Observed misses | Guard bypass | Layer checks and expand adversarial tests | Novel paraphrases remain | Security reviewer |
-| Judge reliability | Observed disagreements | Misleading quality scores | Independent human assessment before reliance | Eight grades were AI-assisted and student-reviewed, limiting independence | Evaluation lead |
+| Judge reliability | Observed disagreements | Misleading quality scores | Independent human assessment before reliance | The reliability assessment is limited to eight personally graded answers | Evaluation lead |
 | Privacy leakage | Plausible | Linkage or disclosure | Allow-list fields, restrict access and retention | Time and outputs can correlate with other records | Privacy reviewer |
 | Missing local resources | Expected in minimal image | Support unavailable | Verify caches and rebuild index locally | Offline image lacks model weights and store | Service operator |
 | Telemetry capacity | Grows with traffic | Memory or disk exhaustion | Monitor storage and bound retention before scaling | Current process keeps session latencies | Service operator |

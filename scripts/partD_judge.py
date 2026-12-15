@@ -332,11 +332,12 @@ def evaluate(original, records):
                             "### Means across sixteen answers", table(means), summary,
                             "### Component-wise failures", table(components),
                             "Annotations describe observed stages. A low grade alone cannot establish the cause.",
-                            "### AI-assisted, student-reviewed accuracy ratings versus the local LLM judge",
+                            "### Personal accuracy ratings versus the local LLM judge",
                             SELECTION, table(comparisons), agreement,
-                            "AI recommended both numerical ratings and English justifications. The student entered and "
-                            "confirmed them before judge evaluation. This limits compliance with the assignment's personal "
-                            "grading requirement; this comparison is not a fully independent human evaluation. "
+                            "AI suggested the eight scores and English justifications. The student entered and confirmed "
+                            "them before judge evaluation. The student later reviewed each answer against its reference "
+                            "policy and upheld all eight scores and reasons. The review was not blind because the "
+                            "student had seen the suggestions. "
                             "The generator and judge share a small model checkpoint, "
                             "so their mistakes may correlate. The five means summarize ordinal grades, not probabilities. "
                             "This synthetic set provides limited evidence about performance on other questions.",
