@@ -409,10 +409,11 @@ def main() -> None:
         flagged_train, flagged_test
     )
 
-    flagged_train.to_csv(TRAIN_PATH, index=False)
-    flagged_test.to_csv(TEST_PATH, index=False)
-    imputed_train.to_csv(TRAIN_IMPUTED_PATH, index=False)
-    imputed_test.to_csv(TEST_IMPUTED_PATH, index=False)
+    # Match the checkout bytes used by Part B's raw training-file SHA-256.
+    flagged_train.to_csv(TRAIN_PATH, index=False, encoding="utf-8", lineterminator="\r\n")
+    flagged_test.to_csv(TEST_PATH, index=False, encoding="utf-8", lineterminator="\r\n")
+    imputed_train.to_csv(TRAIN_IMPUTED_PATH, index=False, encoding="utf-8", lineterminator="\r\n")
+    imputed_test.to_csv(TEST_IMPUTED_PATH, index=False, encoding="utf-8", lineterminator="\r\n")
 
     # Task 5/6 intentionally reloads only the persisted imputed training dataset.
     analysis_train = pd.read_csv(TRAIN_IMPUTED_PATH)

@@ -841,7 +841,9 @@ def save_threshold(payload: dict, scores: pd.Series, flags: pd.Series) -> None:
     THRESHOLD_PATH.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=THRESHOLD_PATH.parent) as directory:
         staged = Path(directory) / THRESHOLD_PATH.name
-        staged.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        # json.dumps emits LF. Translate it once, including the final newline.
+        staged.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n",
+                          encoding="utf-8", newline="\r\n")
         loaded = json.loads(staged.read_text(encoding="utf-8"))
         assert loaded == payload and type(loaded["threshold"]) is float
         np.testing.assert_array_equal(cancellation_flags(scores, loaded["threshold"]), flags.to_numpy())

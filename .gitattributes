@@ -1,0 +1,18 @@
+# Preserve the original Part A split bytes on every Git checkout.
+data/train.csv text eol=crlf
+data/test.csv text eol=crlf
+data/train_imputed.csv text eol=crlf
+data/test_imputed.csv text eol=crlf
+
+# Preserve the published experiment and threshold representations.
+experiments/experiment_log.csv text eol=crlf
+models/cancel_threshold.json text eol=crlf
+
+# Preserve explicitly LF-authored configuration and rating evidence.
+models/eta_confidence.json text eol=lf
+models/rag_threshold.json text eol=lf
+data/judge_human_scores.json text eol=lf
+
+# Prevent text conversion of serialized model artifacts.
+*.joblib binary
+*.pt binary

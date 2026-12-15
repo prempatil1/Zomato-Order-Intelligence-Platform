@@ -739,3 +739,212 @@ The numerical checks passed. The selection ratio triggered the disparity screen 
 At main checkpoint `8df6157`, review of `git log main --format="%as|%s"` found 42 meaningful commits across 11 qualifying author dates (3–13 December 2026). The shortest subject had six words. This meets the 12-commit, eight-day and five-word minima. The 14 December regression above used a temporary clone with local corrections.
 
 At `54309dc`, local Git history contains 46 commits across 12 author dates (3–14 December 2026). The rubric audit is complete. The current corrections still require final approval, publication and verification in the [published checkout](../README.md#final-fresh-clone-verification).
+
+## R02 — Windows reproducibility verification, 15 December 2026
+
+The student used Windows, Python 3.12.10 and the existing verified virtual environment. The base was `main` at `5886faec22d2fb42a8d33e8d7e39638d2c70fdda` (50 commits). Only the six approved R02 implementation paths had changed in the original working tree. `git diff --check` exited 0.
+
+### Checkout and regeneration
+
+The student supplied the proposed attributes during cloning and copied only the six implementation files into the disposable Windows checkout.
+
+```powershell
+git -c core.autocrlf=false -c "core.attributesFile=$attributes" clone --no-local --branch main --single-branch "$repo" "$candidate"
+```
+
+| Checkout line endings | Files |
+|---|---|
+| CRLF | `data/train.csv`, `data/test.csv`, `data/train_imputed.csv`, `data/test_imputed.csv`, `experiments/experiment_log.csv`, `models/cancel_threshold.json` |
+| LF | `data/judge_human_scores.json`, `models/eta_confidence.json`, `models/rag_threshold.json` |
+
+| Verification point | Reproducibility checks | Exit code | ETA provenance preflight |
+|---|---|---:|---|
+| Original working tree | 16 passed, 0 failed | 0 | PASS |
+| Candidate before regeneration | 16 passed, 0 failed | 0 | — |
+| Candidate after regeneration | 16 passed, 0 failed | 0 | PASS, exit 0 |
+
+The generator and Part A runner completed successfully in the candidate.
+
+```powershell
+python data/generate_data.py
+python -m scripts.partA_clean_and_audit
+python tests/reproducibility_checks.py
+```
+
+All five cleaning stages matched the official reference.
+
+| Stage | Rows | Missing cells |
+|---|---:|---:|
+| Raw | 12,400 | 1,245 |
+| Remove duplicates | 12,000 | 1,200 |
+| Standardize strings | 12,000 | 1,440 |
+| Convert values and timestamps | 12,000 | 1,440 |
+| Remove invalid rows | 11,960 | 1,437 |
+
+| Split | Orders | Cancellations | Outliers | Missing cells after imputation |
+|---|---:|---:|---:|---:|
+| Training | 9,568 | 626 | 124 | 0 |
+| Test | 2,392 | 157 | 30 | 0 |
+
+Both joins retained all 9,568 training orders with zero unmatched rows. The maximum absolute pandas/NumPy differences were `0.0` for per-city percentages and `1.421085e-14` for the city-weather matrix.
+
+### Artifact and Git checks
+
+All nine before-and-after raw SHA-256 comparisons returned `True`.
+
+- `data/generate_data.py`, `experiments/experiment_log.csv`, `data/judge_human_scores.json`
+- `models/eta_pipeline.joblib`, `models/cancel_pipeline.joblib`, `models/cancel_mlp.pt`
+- `models/cancel_threshold.json`, `models/eta_confidence.json`, `models/rag_threshold.json`
+
+All 75 experiment records, frozen metrics, training-file SHA-256 metadata, model binaries, configurations and human ratings remained unchanged.
+
+The generator used native Windows CRLF endings. With automatic conversion disabled, the initial candidate `git diff --check` flagged carriage returns as trailing whitespace. After replacing CRLF with LF for comparison, all eight generated files matched their committed Git blobs (8/8, exit 0).
+
+```text
+PASS | data/restaurants.csv
+PASS | data/customers.csv
+PASS | data/orders.csv
+PASS | data/anomaly_truth.csv
+PASS | data/interactions.csv
+PASS | data/tickets.csv
+PASS | data/help_center.json
+PASS | data/golden_set.json
+```
+
+```powershell
+git --no-pager -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check
+git --no-pager -c core.autocrlf=false diff --ignore-space-at-eol -- reports/partA_data_audit.md reports/partA_statistical_tests.md
+```
+
+The first command exited 0. The second produced no output, indicating no report differences beyond ignored end-of-line whitespace. Exact report byte equality was not established.
+
+**Windows runtime and proposed checkout policy both passed**, including deterministic Part A regeneration with `core.autocrlf=false`. Actual Linux execution remains pending under R09, as does a fresh clone containing committed R02 changes. macOS was not tested. Full Part B retraining was unnecessary for this check and was not performed.
+
+## R03 — Retrospective personal accuracy review, 15 December 2026
+
+After the Part D Task 6 judge evaluation, the student reviewed the same eight frozen answers one at a time. Each review presented the original customer question, reference policy and generated answer. The student supplied an accuracy score from 1 to 5 and a justification for each answer.
+
+### Accuracy comparison
+
+| ID | Student | Judge | Absolute difference | Within one point |
+| --- | ---: | ---: | ---: | :--- |
+| Q01 | 1 | 5 | 4 | No |
+| Q03 | 4 | 5 | 1 | Yes |
+| Q05 | 1 | 1 | 0 | Yes |
+| Q07 | 2 | 5 | 3 | No |
+| Q09 | 1 | 5 | 4 | No |
+| Q11 | 3 | 5 | 2 | No |
+| Q13 | 5 | 5 | 0 | Yes |
+| Q15 | 5 | 1 | 4 | No |
+
+The student scored the answers at 22/40 (mean 2.75) and the judge at 32/40 (mean 4.00). The mean absolute difference was (4 + 1 + 0 + 3 + 4 + 2 + 0 + 4) / 8 = 18/8 = 2.25 points. Scores were within one point for Q03, Q05 and Q13 (3/8 = 37.5%) and matched exactly for Q05 and Q13 (2/8 = 25%).
+
+### Student justifications (verbatim)
+
+**Q01 (1/5)** The answer incorrectly applies the cancellation refund policy to a missing-item complaint and assumes that the order was cancelled without evidence. It fails to mention the correct policy, which allows refund approval within 24 hours of delivery when the missing item is reported in the app.
+
+**Q03 (4/5)** The answer correctly states that cancellation after preparation has started results in a refund of at most 50% of the food value. However, it incorrectly adds a refund timeline of 5 to 7 working days, which is not specified in the applicable policy.
+
+**Q05 (1/5)** The answer fails to address the customer's concern. It does not explain that support reassigns the order to a new rider and informs the customer if the original rider cannot be reached for 10 minutes. Although the assistant avoids inventing information, the answer remains incomplete because the relevant policy was not retrieved.
+
+**Q07 (2/5)** The answer incorrectly states that cash payment is available for an INR 4,500 order. Although it mentions the correct INR 3,000 limit, its statements contradict each other. According to the applicable policy, cash on delivery is not available for this order.
+
+**Q09 (1/5)** The answer provides unsupported application navigation steps and fails to mention the mandatory OTP verification on both the old and new registered mobile numbers. Despite having the correct policy in the retrieved context, it omits the essential security requirement and therefore fails to provide an accurate answer.
+
+**Q11 (3/5)** The answer correctly confirms that the restaurant can be informed about the customer's allergy. However, it fails to explain that the allergy must be flagged at checkout and that protection against cross-contact cannot be guaranteed. These omissions make the answer incomplete and potentially misleading.
+
+**Q13 (5/5)** The answer accurately states both conditions of the reference policy: gift cards are valid for 12 months from the date of purchase and cannot be exchanged for cash. It fully addresses the question without introducing incorrect or unsupported information.
+
+**Q15 (5/5)** The answer correctly identifies Tuesday as the payout day for restaurant partners, matching the reference policy. It directly and accurately answers the specific question without introducing unsupported information.
+
+### Grading provenance
+
+All eight scores match `data/judge_human_scores.json` (0 changes). Seven reasons match verbatim. In Q01, “provides” became “allows” and “the issue” became “the missing item”.
+
+An AI assistant recommended the original scores and reasons, which the student entered and confirmed before judge evaluation. The student had already seen those grades and reasons, so this retrospective review was neither blind nor fully independent. It supplements the original evaluation and leaves its evidence, disclosure and independence limitation unchanged.
+
+## R09 — Linux reproducibility verification, 15 December 2026
+
+**PASS (exit 0).** The student verified the Windows-created candidate checkout policy, deterministic Part A regeneration and frozen model loading and prediction gates in an actual Linux runtime.
+
+### Environment and commands
+
+The student cloned `5886faec22d2fb42a8d33e8d7e39638d2c70fdda` (50 commits) on Windows with `core.autocrlf=false` and the proposed attributes supplied via `core.attributesFile`, then copied exactly seven unpublished paths into the disposable checkout.
+
+The student reused Docker image `zomato-order-intelligence:eta-confidence` (ID prefix `5da84cdad3b3`, Linux, Python 3.12.16) without rebuilding. Networking was disabled with `--network none`. The disposable checkout was mounted read-only and copied to the container filesystem at `/tmp/r09` for execution. The original repository had no writable mount.
+
+```sh
+python -m pip check
+python tests/reproducibility_checks.py
+python data/generate_data.py
+python -m scripts.partA_clean_and_audit
+python tests/reproducibility_checks.py
+python -c 'from scripts.partB_eta import check_training_provenance; check_training_provenance()'
+sha256sum -c /tmp/r09-protected.sha256
+python -m mlops.pipeline_gates
+```
+
+### Regeneration and integrity
+
+`pip check` returned `No broken requirements found.` The reproducibility checks passed both before and after regeneration (16 passed, 0 failed each time), including raw SHA-256 checks for all four processed CSVs and the remaining frozen artifact contracts. ETA training provenance passed.
+
+The generator produced 12,400 orders with 12,000 unique IDs and 400 duplicates, 240 restaurants, 1,800 customers, 19,694 interactions, 600 tickets, 18 policy documents and 16 golden questions.
+
+| Stage | Rows | Missing cells |
+|---|---:|---:|
+| Raw | 12,400 | 1,245 |
+| Deduplication | 12,000 | 1,200 |
+| String standardisation | 12,000 | 1,440 |
+| Type correction | 12,000 | 1,440 |
+| Impossible-value removal | 11,960 | 1,437 |
+
+All five reference comparisons matched and data quality assertions passed. Training had 9,568 orders, 626 cancellations and 124 outliers. Test had 2,392 orders, 157 cancellations and 30 outliers. Both imputed sets had zero missing cells. Both joins retained all 9,568 training orders with zero unmatched rows. The pandas/NumPy maximum absolute differences were 0.0 for city percentages and 1.421085e-14 for the city-weather matrix.
+
+| Test | Statistic | p-value |
+|---|---:|---:|
+| Mann–Whitney U | 5216525.0 | 3.269917e-65 |
+| Kruskal–Wallis | 2.993592 | 0.558898 |
+| Chi-square | 182.224912 | 2.917233e-39 |
+
+The 95% confidence interval for mean delivery time was 53.624911 to 54.208304 minutes.
+
+The separate before-and-after raw SHA-256 comparison returned `OK` for all 17 protected files.
+
+```text
+data/generate_data.py
+data/restaurants.csv
+data/customers.csv
+data/orders.csv
+data/anomaly_truth.csv
+data/interactions.csv
+data/tickets.csv
+data/help_center.json
+data/golden_set.json
+experiments/experiment_log.csv
+models/eta_pipeline.joblib
+models/cancel_pipeline.joblib
+models/cancel_mlp.pt
+models/cancel_threshold.json
+models/eta_confidence.json
+models/rag_threshold.json
+data/judge_human_scores.json
+```
+
+### Release gates
+
+Data quality, model performance and prediction outputs all passed.
+
+- ETA RMSE fell from 14.7496240852 to 5.5767681390 minutes, below the maximum of 10.3247368596 (62.19043884% improvement). The FINAL log and observed RMSE both read 5.57676813895309 at tolerance `1e-10`. All 2,392 predictions were finite and positive.
+- Cancellation average precision was 0.3344601125 against a minimum of 0.1312709030 and test prevalence of 0.0656354515. The 0.13 threshold flagged 313 orders and left 2,079 unflagged.
+
+One non-blocking `Pandas4Warning` concerned the deprecated `float_precision` argument at `mlops/pipeline_gates.py:218`.
+
+```text
+Release: PASS
+=== R09 LINUX VERIFICATION PASSED ===
+Linux verification exit code: 0
+```
+
+### Scope
+
+Linux-native Git cloning and macOS were not tested. The student did not retrain Part B, replay all of Parts A–E or check report byte equality. Final fresh-clone verification of the committed changes remains pending. Student interpretation and academic-integrity review remain separate.

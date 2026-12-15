@@ -49,11 +49,15 @@ Its objectives are to:
 
 Use Git, Windows PowerShell, Python 3.12.10 and a CPU. Use a new checkout for reproduction because generation and training replace files. The repository contains the saved models and data. No private project files, paid service or hosted dashboard are needed. Internet access is needed for the first package and model downloads and Docker build. Use Docker Desktop with its Linux engine for the container check.
 
-1. Run the environment setup below from the repository root. Keep the environment activated, set `PYTHONPATH=.` and leave assertions enabled. Check each exit code before continuing.
+1. Run the environment setup and model-free reproducibility check below from the repository root before starting experiments. Keep the environment activated, set `PYTHONPATH=.` and leave assertions enabled. Check each exit code before continuing.
 2. For the frozen candidate, **before regenerating files**, cache the three public models under Part D and build the policy index. Follow [Part E](#part-e--local-prediction-and-support-api) in order. Reproduce ETA confidence, run model-free monitoring checks, verify the API, run the monitoring benchmark, then build and run Docker. Continue with release gates, drift and responsible AI checks.
 3. For the full experiment replay in a disposable checkout, run setup, generation and Part A, then Parts B, C and D in document order. After comparing artifact hashes, repeat Part E only against the authenticated candidate. Do not weaken hash checks to accept different serialized bytes. Preserve the original reports for comparison.
 
-The frozen Windows training CSV uses CRLF. Part B validates its file bytes, including line endings. A Git checkout with LF can contain identical values yet fail that check. Use the Windows clone procedure below. Report writers may also stop if newly generated evidence differs from a reviewed section. Investigate any difference before replacing an interpretation.
+The original verification used Windows. Use a [Git clone](#final-fresh-clone-verification) for reproduction. [`.gitattributes`](.gitattributes) checks out the four processed Part A CSVs, the experiment log and the cancellation threshold JSON with CRLF. The writers explicitly reproduce these line endings. The unchanged generator can use native line endings for raw data. Direct downloads and source archives can bypass checkout attributes and fail the byte checks.
+
+Part B records the SHA-256 of the actual `data/train.csv` bytes in every experiment's `data_version` and in the cancellation threshold contract. The committed LF blob (`00e17bb4…`) and the CRLF checkout (`6562cc15…`) represent the same rows but have different hashes. ETA confidence separately normalizes CSV line endings to verify content. Model fingerprints always cover the exact binary bytes.
+
+The ETA runner checks training provenance before fitting. Reviewed report writers can also stop if regenerated evidence differs. Investigate any difference before replacing an interpretation.
 
 ### Environment setup
 
@@ -66,9 +70,12 @@ python -m pip install -r requirements.txt
 python -m pip check
 New-Item -ItemType Directory -Force -Path _local | Out-Null
 Get-FileHash data/train.csv -Algorithm SHA256
+python tests/reproducibility_checks.py
 ```
 
 Expected checkpoints are an active local interpreter, Python 3.12.10 on the reference machine, successful pinned installation and no broken requirements. The empty ignored scratch directory is needed for the judge's resumable checkpoints. No pre-existing scratch files are required. Training SHA-256 should be `6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411`.
+
+The standard-library check reads the frozen checkout without loading models. Expect zero failures and exit code 0. If an older checkout retains previous line endings, repeat the check in a fresh clone. Stop on any mismatch. Run the check again after Part A, before Part B training can replace the frozen evidence.
 
 ## Data Foundation
 
@@ -81,6 +88,7 @@ After setup, run these commands from the repository root in the experiment repla
 ```powershell
 .\.venv\Scripts\python.exe data\generate_data.py
 .\.venv\Scripts\python.exe -m scripts.partA_clean_and_audit
+python tests/reproducibility_checks.py
 ```
 
 The requirements file adds the official PyTorch CPU wheel index alongside PyPI so pip can resolve `torch==2.15.0+cpu`. The CPU build was verified on Windows and in the earlier Linux AMD64 image. The updated image passed a cached rebuild. Final fresh-clone reproduction remains pending.
@@ -306,7 +314,7 @@ python -m scripts.partE_monitoring
 | API regression | All five flags matched. Maximum ETA difference 0.0 minutes and maximum cancellation probability difference 2.220446049250313e-16. Ten invalid checkouts returned 422 and the injection was blocked. |
 | Monitoring benchmark | 100 ETA and 100 cancellation requests, 200 successes, zero errors, 200 records and 16% flagged among cancellation requests. P50/P95/P99 were 13.016650/15.208320/15.865977 ms. |
 
-The offline command creates [`models/eta_confidence.json`](models/eta_confidence.json) when absent. It uses only the original training split and restaurant lookup with the authenticated Lasso settings. It preserves equivalent results and stops for review if an existing artifact differs. The [ETA card](docs/model_card_eta.md) explains the estimates. The runner normalizes CSV line endings for its fingerprints. The verified JSON has LF line endings and SHA-256 `3CB19B096DE3C3F20535A4BD5B591581303266B3FED8ED74561D14CCFDF38CD2`. A Windows checkout that converts JSON to CRLF can change its byte hash without changing the parsed values.
+The offline command creates [`models/eta_confidence.json`](models/eta_confidence.json) when absent. It uses only the original training split and restaurant lookup with the authenticated Lasso settings. It preserves equivalent results and stops for review if an existing artifact differs. The [ETA card](docs/model_card_eta.md) explains the estimates. The runner normalizes CSV line endings for its fingerprints. The verified JSON has LF line endings and SHA-256 `3CB19B096DE3C3F20535A4BD5B591581303266B3FED8ED74561D14CCFDF38CD2`. Git keeps this file, the RAG threshold and the human ratings in LF on checkout.
 
 **Serving only.** Once `models/eta_confidence.json` is committed alongside the frozen pipelines, thresholds and restaurant lookup, a checkout can serve predictions directly. API startup and request handling require no retraining, cross-validation or `data/train.csv`. Startup stops if the confidence file is missing, invalid or incompatible with the authenticated model or reference data. Restore the matching file or reproduce it offline before restarting.
 
@@ -394,6 +402,7 @@ Follow the [reproduction order](#reproduction-order) above. These are concise re
 
 | Command | Expected output or recorded result |
 |---|---|
+| `python tests/reproducibility_checks.py` | Frozen file hashes, line endings, split membership, experiment and threshold checks pass with exit 0 |
 | `python data/generate_data.py` | Eight files, 12,400 raw orders and 12,000 unique orders |
 | `python -m scripts.partA_clean_and_audit` | 11,960 cleaned orders, 9,568 training and 2,392 test rows, four split files and two reports |
 | `python -m scripts.partB_eta` | FINAL Lasso test RMSE 5.576768 minutes, 62.19% below baseline, reload verified |
@@ -431,7 +440,7 @@ After the reviewed changes reach main, start from a separate parent directory. G
 
 ```powershell
 $destination = "zomato-check-" + [guid]::NewGuid().ToString("N")
-git clone -c core.autocrlf=true --branch main --single-branch https://github.com/prempatil1/Zomato-Order-Intelligence-Platform.git $destination
+git clone --branch main --single-branch https://github.com/prempatil1/Zomato-Order-Intelligence-Platform.git $destination
 if ($LASTEXITCODE -ne 0) { throw "Clone failed" }
 Set-Location -LiteralPath $destination
 git log -1 --oneline

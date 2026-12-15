@@ -33,6 +33,8 @@ from src.features import build_features, make_feature_pipeline
 
 
 TARGET = "delivery_time_min"
+TRAIN_PATH = Path("data/train.csv")
+TRAIN_SHA256 = "6562cc15e32b27fb224cf0a0f5969257d14c6c5bbd044721afbdfeaa6167a411"
 REPORT_PATH = Path("reports/partB_eta_model.md")
 MODEL_PATH = Path("models/eta_pipeline.joblib")
 TASK_TWO = """## Task 2 — Feature engineering and leakage register
@@ -633,9 +635,28 @@ def verify_prior_report(rows: list[str]) -> None:
     print("Verified Tasks 1–5 numerical tables and summaries against the saved report.")
 
 
+def check_training_provenance() -> None:
+    """Check the frozen file and any existing log before fitting even a diagnostic pipeline."""
+    guidance = "Use a Git clone with the CRLF checkout rules in .gitattributes."
+    if not TRAIN_PATH.is_file():
+        raise FileNotFoundError(f"Missing {TRAIN_PATH}. {guidance}")
+    digest = hashlib.sha256(TRAIN_PATH.read_bytes()).hexdigest()
+    if digest != TRAIN_SHA256:
+        raise ValueError(f"{TRAIN_PATH} raw SHA-256 mismatch. Expected {TRAIN_SHA256}, got {digest}. {guidance}")
+
+    if not LOG_PATH.exists():
+        return  # The first experiment run creates the log.
+    try:
+        saved = pd.read_csv(LOG_PATH, dtype=str, keep_default_na=False, skip_blank_lines=False)
+    except ValueError as exc:
+        raise ValueError(f"Cannot parse {LOG_PATH} to verify data_version. {guidance}") from exc
+    if saved.empty or "data_version" not in saved or not saved["data_version"].eq(digest).all():
+        raise ValueError(f"Every {LOG_PATH} record must have data_version equal to {digest}. {guidance}")
+
+
 def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
     """Freeze the CV winner, evaluate it once, and return evidence for later tasks."""
-    version = hashlib.sha256(Path("data/train.csv").read_bytes()).hexdigest()
+    version = hashlib.sha256(TRAIN_PATH.read_bytes()).hexdigest()
     assert re.fullmatch(r"[0-9a-f]{64}", version)
     records = [experiment_record(run, train, y, folds, split, version) for run in runs]
     frame = pd.DataFrame(records)
@@ -673,7 +694,7 @@ def run_task_six(train, y, folds, split, runs, baseline_rmse) -> tuple:
               "within the existing numerical tolerance.")
     print(f"Verified {len(log)} experiment rows with the required schema and exclusive FINAL test metrics.")
     LOG_PATH.parent.mkdir(exist_ok=True)
-    log.to_csv(LOG_PATH, index=False)
+    log.to_csv(LOG_PATH, index=False, encoding="utf-8", lineterminator="\r\n")
 
     reduction = 100 * (1 - final["test_rmse"] / baseline_rmse)
     passed = final["test_rmse"] <= 0.70 * baseline_rmse
@@ -887,7 +908,8 @@ def run_task_eight(pipeline: Pipeline, test: pd.DataFrame, predictions: pd.Serie
 
 def main() -> None:
     """Reproduce the ETA experiments, residual analysis, verified artefact and report."""
-    train_eta = read_target(Path("data/train.csv"))
+    check_training_provenance()
+    train_eta = read_target(TRAIN_PATH)
     test_eta = read_target(Path("data/test.csv"))
     training_mean = train_eta.mean()
     # Subtracting one scalar applies the same prediction to every test order.
@@ -930,7 +952,7 @@ def main() -> None:
         "and tuning use training data exclusively.",
         "",
     ])
-    train = pd.read_csv("data/train.csv", usecols=INPUTS, skip_blank_lines=False)
+    train = pd.read_csv(TRAIN_PATH, usecols=INPUTS, skip_blank_lines=False)
     freq_counts = train["restaurant_id"].value_counts().to_dict()
     assert len(freq_counts) == train["restaurant_id"].nunique() and sum(freq_counts.values()) == len(train)
     report.extend([TASK_TWO, "", *verify_training_features(train, freq_counts), ""])
