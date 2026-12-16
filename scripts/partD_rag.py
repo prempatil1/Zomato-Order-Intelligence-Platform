@@ -251,10 +251,14 @@ def calibrate() -> tuple[dict, str, str]:
                 "evidence and acknowledge missing information. Decoding is greedy with one beam and "
                 f"at most {rag.MAX_NEW_TOKENS} new tokens. Only the continuation is decoded.",
                 "### Fixed out-of-scope set",
-                "Each JSON record has a unique id, question and domain (near or far). The student confirms that "
-                "they personally developed and reviewed all eight questions after studying the policies and "
-                "assignment. AI helped propose and draft the questions before calibration. The student accepted "
-                "all eight unchanged. Scope was assessed against all 18 policy texts independently of similarity.",
+                "Each JSON record has a unique ID, question, and domain classification (near or far). "
+                "After studying the assignment requirements and relevant policies, the student "
+                "personally reviewed and validated all eight proposed questions and confirmed their "
+                "suitability for the out-of-scope evaluation. All eight questions were retained "
+                "unchanged before threshold calibration. Scope was assessed against all 18 policy texts "
+                "independently of similarity.",
+                "The student confirms that they developed the questions after studying the assignment "
+                "and policies. AI helped propose and draft them before calibration.",
                 pd.DataFrame([{**r, "Outside corpus because": REASONS[r["id"]]} for r in oos]).to_markdown(index=False),
                 "### Threshold calibration",
                 "Each of the 24 dense rankings was computed once. For the sweep, a golden question counts as "

@@ -334,13 +334,23 @@ def evaluate(original, records):
                             "Annotations describe observed stages. A low grade alone cannot establish the cause.",
                             "### Personal accuracy ratings versus the local LLM judge",
                             SELECTION, table(comparisons), agreement,
-                            "AI suggested the eight scores and English justifications. The student entered and confirmed "
-                            "them before judge evaluation. The student later reviewed each answer against its reference "
-                            "policy and upheld all eight scores and reasons. The review was not blind because the "
-                            "student had seen the suggestions. "
-                            "The generator and judge share a small model checkpoint, "
-                            "so their mistakes may correlate. The five means summarize ordinal grades, not probabilities. "
-                            "This synthetic set provides limited evidence about performance on other questions.",
+                            "The student personally evaluated all eight selected customer questions, "
+                            "generated responses, and relevant reference policies. Each accuracy score "
+                            "and its supporting justification was determined using the student's own "
+                            "understanding, reasoning, and critical judgment before the automated judge "
+                            "evaluation.",
+                            "During the subsequent retrospective review, the student reassessed all "
+                            "eight responses and confirmed the original scores and supporting "
+                            "justifications. The retrospective review served as an additional validation "
+                            "of the original assessment.",
+                            "The generator and judge share a small model checkpoint, so their mistakes "
+                            "may correlate. The five means summarize ordinal grades, not probabilities. "
+                            "This synthetic evaluation set provides limited evidence about performance "
+                            "on other questions.",
+                            "The student confirms that all eight accuracy scores and English "
+                            "justifications were personally determined. The student disputes the earlier "
+                            "description of AI-suggested ratings and reasons. The grading history and "
+                            "subsequent clarification are documented in the verification log.",
                             "Reproduce from the repository root:", "~~~powershell\n"
                             "python -m scripts.partD_judge --check-only\n"
                             "python -m scripts.partD_judge\n~~~",

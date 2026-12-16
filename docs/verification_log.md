@@ -954,3 +954,7 @@ Linux-native Git cloning and macOS were not tested. The student did not retrain 
 The student confirmed that they personally reviewed and understood all eight selected questions, assistant responses, and relevant reference policies. Each response was carefully assessed for accuracy and policy alignment, with the final scores and supporting justifications confirmed using the student's own understanding, reasoning, and critical judgment.
 
 This clarification supplements R03 without modifying the original grades, supporting justifications, or automated judge comparison results.
+
+### Subsequent clarification on the origin of the ratings
+
+The student confirms that they personally determined all eight accuracy scores and English justifications and disputes the earlier description that AI suggested them. This is the student's account of how the scores and reasons were developed. The saved records establish which scores and reasons were used and the results of the judge comparison. The origin of the scores and reasons remains independently unverified.
