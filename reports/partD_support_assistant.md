@@ -560,7 +560,7 @@ The delimited prompt instructs cached CPU `Qwen/Qwen2.5-0.5B-Instruct` to answer
 
 ### Fixed out-of-scope set
 
-Each JSON record has a unique ID, question, and domain classification (near or far). After studying the assignment requirements and relevant policies, the student personally reviewed and validated all eight proposed questions and confirmed their suitability for the out-of-scope evaluation. All eight questions were retained unchanged before threshold calibration. Scope was assessed against all 18 policy texts independently of similarity.
+Each JSON record has a unique id, question and domain (near or far). The student confirms that they personally developed and reviewed all eight questions after studying the policies and assignment. AI helped propose and draft the questions before calibration. The student accepted all eight unchanged. Scope was assessed against all 18 policy texts independently of similarity.
 
 | id     | question                                                     | domain   | Outside corpus because                                                                      |
 |:-------|:-------------------------------------------------------------|:---------|:--------------------------------------------------------------------------------------------|
@@ -1047,11 +1047,7 @@ Systematic odd positions Q01 through Q15, fixed before judge evaluation.
 
 Mean absolute difference: 2.250. Share within one point (inclusive): 0.375.
 
-The student personally evaluated all eight selected customer questions, generated responses, and relevant reference policies. Each accuracy score and its supporting justification was determined using the student's own understanding, reasoning, and critical judgment before the automated judge evaluation.
-
-During the subsequent retrospective review, the student reassessed all eight responses and confirmed the original scores and supporting justifications. The retrospective review served as an additional validation of the original assessment.
-
-The generator and judge share a small model checkpoint, so their mistakes may correlate. The five means summarize ordinal grades, not probabilities. This synthetic evaluation set provides limited evidence about performance on other questions.
+AI suggested the eight scores and English justifications. The student entered and confirmed them before judge evaluation. The student later reviewed each answer against its reference policy and upheld all eight scores and reasons. The review was not blind because the student had seen the suggestions. The generator and judge share a small model checkpoint, so their mistakes may correlate. The five means summarize ordinal grades, not probabilities. This synthetic set provides limited evidence about performance on other questions.
 
 Reproduce from the repository root:
 
@@ -1179,4 +1175,3 @@ The five mean scores must not be used as sufficient evidence of production readi
 Possible improvements include evaluating a stronger independent judge, asking a second reviewer to grade without seeing the original student scores, introducing carefully designed validation examples, examining judge-score consistency, and adding explicit policy-answer checks. These improvements have not been measured in this task.
 
 The original failed experiment, corrected judge outputs, reviewed ratings and observed disagreements are preserved without changing scores to improve agreement.
-
