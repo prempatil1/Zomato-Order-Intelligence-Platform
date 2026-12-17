@@ -822,7 +822,7 @@ The first command exited 0. The second produced no output, indicating no report 
 
 ## R03 — Retrospective Personal Accuracy Review, 15 December 2026
 
-Following the Part D Task 6 judge evaluation, the student personally reviewed all eight selected responses individually. For each response, the student carefully examined the original customer question, relevant reference policy, and generated answer. Each accuracy score, ranging from 1 to 5, and its supporting justification were confirmed based on the student's understanding, reasoning, and critical judgment.
+After the automated judge evaluation, the student reviewed the eight selected answers one at a time. For each answer, the student compared the response with the customer’s question and the reference policy, then confirmed the accuracy score (1–5) and supporting justification.
 
 ### Accuracy comparison
 
@@ -861,7 +861,7 @@ The student scored the answers at 22/40 (mean 2.75) and the judge at 32/40 (mean
 
 All eight confirmed accuracy scores match the scores recorded in data/judge_human_scores.json, with no changes. Seven supporting justifications remain identical, while Q01 contains minor wording refinements without altering its original meaning.
 
-The student confirmed that the final scores and justifications reflect their personal assessment of response accuracy and policy alignment. As the original grades and reasons were previously known to the student, this retrospective review serves as a supplementary validation rather than a blind, independent evaluation. The original evaluation records, methodological limitations, and automated judge comparison results remain unchanged.
+The student had already seen the original scores and reasons, so this retrospective review was not blind. An earlier version of this log (`e9481d9`) attributed the proposed scores and reasons to AI. The student disputes that account, as recorded in the [16 December clarification](#part-d-task-6--student-grading-clarification-16-december-2026).
 
 ## R09 — Linux reproducibility verification, 15 December 2026
 
@@ -951,10 +951,4 @@ Linux-native Git cloning and macOS were not tested. The student did not retrain 
 
 ## Part D Task 6 — Student Grading Clarification, 16 December 2026
 
-The student confirmed that they personally reviewed and understood all eight selected questions, assistant responses, and relevant reference policies. Each response was carefully assessed for accuracy and policy alignment, with the final scores and supporting justifications confirmed using the student's own understanding, reasoning, and critical judgment.
-
-This clarification supplements R03 without modifying the original grades, supporting justifications, or automated judge comparison results.
-
-### Subsequent clarification on the origin of the ratings
-
-The student confirms that they personally determined all eight accuracy scores and English justifications and disputes the earlier description that AI suggested them. This is the student's account of how the scores and reasons were developed. The saved records establish which scores and reasons were used and the results of the judge comparison. The origin of the scores and reasons remains independently unverified.
+The student confirms that they personally determined all eight accuracy scores and supporting English justifications using their own judgment after reviewing each question, assistant response and reference policy. The saved records establish the grades used in the comparison and the results reported in R03. The original grading exchange was not independently verified.
