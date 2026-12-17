@@ -119,7 +119,7 @@ The generator needs NumPy and pandas and writes its outputs into `data/`. Do not
 
 | Column | Meaning | Unit / valid form | Modelling note |
 | --- | --- | --- | --- |
-| `order_id` | Unique order identifier before duplicate rows are removed. | Integer identifier | Exclude from predictive features; identifier only. |
+| `order_id` | Order identifier; duplicate IDs occur in the raw dataset and are removed during cleaning. | Integer identifier | Exclude from predictive features; identifier only. |
 | `customer_id` | Identifier that joins an order to `customers.csv`. | Integer identifier | Join key; do not use as a direct predictive feature without a justified leakage-safe transformation. |
 | `restaurant_id` | Identifier that joins an order to `restaurants.csv`. | Integer identifier | Join key; may be represented with training-only frequency encoding. |
 | `order_ts` | Order timestamp. Raw values use both `YYYY-MM-DD HH:MM` and `DD/MM/YYYY HH:MM` formats. | Date/time text in the raw file | Parse explicitly before deriving time features. |
