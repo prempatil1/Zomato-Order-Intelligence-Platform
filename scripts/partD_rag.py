@@ -4,7 +4,7 @@ import argparse
 import json
 import random
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -52,19 +52,34 @@ def questions() -> tuple[list[dict], list[dict]]:
     return golden, oos
 
 
-def sweep(golden: list[float], oos: list[float]) -> tuple[list[dict], float]:
+def sweep(records: list[dict]) -> tuple[list[dict], list[dict], float]:
+    """Score actual responses using outcomes observed at the lowest sweep cutoff."""
+    golden = [r for r in records if r["group"] == "golden"]
+    oos = [r for r in records if r["group"] != "golden"]
     assert len(golden) == 16 and len(oos) == 8
-    rows = []
+    minimum = min(rag.THRESHOLDS)
+    for r in records:
+        allowed = rag.passes_gate(r["top_dense_similarity"], minimum)
+        assert r["threshold"] == minimum and r["generation_invoked"] is allowed
+        assert type(r["refused"]) is bool and (allowed or r["refused"])
+
+    rows, gate_rows = [], []
     for threshold in rag.THRESHOLDS:
-        allowed = sum(rag.passes_gate(score, threshold) for score in golden)
-        refused = sum(not rag.passes_gate(score, threshold) for score in oos)
-        correct = allowed + refused
-        rows.append({"Threshold": threshold, "Golden allowed": allowed, "Golden share": allowed / 16,
+        admitted = [r for r in golden if rag.passes_gate(r["top_dense_similarity"], threshold)]
+        blocked = [r for r in oos if not rag.passes_gate(r["top_dense_similarity"], threshold)]
+        answered = sum(not r["refused"] for r in admitted)
+        refused = sum(r["refused"] or not rag.passes_gate(r["top_dense_similarity"], threshold) for r in oos)
+        correct = answered + refused
+        rows.append({"Threshold": threshold, "Golden answered": answered, "Golden share": answered / 16,
                      "OOS refused": refused, "OOS share": refused / 8, "Correct": correct, "Rate": correct / 24})
+        gate_correct = len(admitted) + len(blocked)
+        gate_rows.append({"Threshold": threshold, "Golden allowed": len(admitted), "Golden share": len(admitted) / 16,
+                          "OOS blocked": len(blocked), "OOS share": len(blocked) / 8,
+                          "Correct": gate_correct, "Rate": gate_correct / 24})
     best = max(rows, key=lambda row: (row["Correct"], -row["Threshold"]))
     tied = [row["Threshold"] for row in rows if row["Correct"] == max(r["Correct"] for r in rows)]
     assert best["Threshold"] == min(tied)
-    return rows, best["Threshold"]
+    return rows, gate_rows, best["Threshold"]
 
 
 SIMILARITY_ATOL = Decimal("1e-6")
@@ -207,20 +222,30 @@ def calibrate() -> tuple[dict, str, str]:
     examples = golden + oos
     # Keep the full dense ranking for each question, so demonstration never repeats an embedding.
     candidates = [rag.dense_candidates(r["question"], collection) for r in examples]
-    scores = [hits[0].score for hits in candidates]
-    rows, threshold = sweep(scores[:len(golden)], scores[len(golden):])
+    minimum = min(rag.THRESHOLDS)
+    minimum_outcomes = [rag.answer_from_dense(row["question"], hits, minimum, bm25)
+                        for row, hits in zip(examples, candidates, strict=True)]
+    rows, gate_rows, threshold = sweep([
+        {"group": "golden" if "expected_doc_id" in row else row["domain"], **asdict(outcome)}
+        for row, outcome in zip(examples, minimum_outcomes, strict=True)
+    ])
     chosen = next(row for row in rows if row["Threshold"] == threshold)
+    gate_chosen = next(row for row in gate_rows if row["Threshold"] == threshold)
     config = {"selected_threshold": threshold, "retrieval_method": rag.METHOD, "embedding_model": MODEL,
-              "selection_criterion": "Maximize golden allowed + OOS refused; break ties by lower threshold.",
+              "selection_criterion": "Maximize golden answered + OOS refused; break ties by lower threshold.",
               "golden_count": len(golden), "oos_count": len(oos), "combined_rate": chosen["Rate"],
               "combined_counts_in_threshold_order": [row["Correct"] for row in rows],
               "thresholds": list(rag.THRESHOLDS), "input_sha256": rag.fingerprints()}
     decisions, records = [], []
-    for row, hits in zip(examples, candidates):
+    for row, hits, base in zip(examples, candidates, minimum_outcomes, strict=True):
         question = row["question"]
         group = "golden" if "expected_doc_id" in row else row["domain"]
-        outcome = rag.answer_from_dense(question, hits, threshold, bm25)
         allowed = rag.passes_gate(hits[0].score, threshold)
+        # The cutoff only controls admission. Reuse the response on a pass and the refusal on an existing block.
+        if allowed or not base.generation_invoked:
+            outcome = replace(base, threshold=threshold)
+        else:
+            outcome = rag.answer_from_dense(question, hits, threshold, bm25)
         assert outcome.generation_invoked == allowed and outcome.threshold == config["selected_threshold"]
         if allowed:
             assert len(outcome.source_ids) == 3 and outcome.raw_generation == outcome.answer
@@ -231,14 +256,18 @@ def calibrate() -> tuple[dict, str, str]:
         decisions.append({"Question": question, "Group": group, "Dense cosine": hits[0].score,
                           "Gate": "allow" if allowed else "refuse", "Gate correct": "yes" if correct else "no"})
         records.append({**row, "group": group, "gate_allowed": allowed, **asdict(outcome)})
-    assert sum(d["Gate correct"] == "yes" for d in decisions) == chosen["Correct"]
-    assert sum(r["generation_invoked"] for r in records) == chosen["Golden allowed"] + 8 - chosen["OOS refused"]
+    assert sum(d["Gate correct"] == "yes" for d in decisions) == gate_chosen["Correct"]
+    assert sum(r["generation_invoked"] for r in records) == (
+        gate_chosen["Golden allowed"] + len(oos) - gate_chosen["OOS blocked"]
+    )
     ties = [r["Threshold"] for r in rows if r["Correct"] == chosen["Correct"]]
     non_abstaining = sum(r["group"] == "golden" and r["generation_invoked"] and not r["refused"]
                          for r in records)
-    summary = (f"Selected threshold {threshold:.2f}: {chosen['Golden allowed']}/16 golden allowed, "
-               f"{chosen['OOS refused']}/8 OOS refused, {chosen['Correct']}/24 correct gate decisions. "
-               f"Thresholds attaining the maximum count: {ties}. The lowest wins.")
+    assert non_abstaining == chosen["Golden answered"]
+    assert sum(r["group"] != "golden" and r["refused"] for r in records) == chosen["OOS refused"]
+    summary = (f"Selected threshold {threshold:.2f}: {chosen['Golden answered']}/16 golden answered, "
+               f"{chosen['OOS refused']}/8 OOS refused, {chosen['Correct']}/24 correct responses "
+               f"({chosen['Rate']:.2%}). Thresholds attaining the maximum count: {ties}. The lowest wins.")
     sections = [TITLE, f"Task 3 selected `{CROSS_MODEL}`. The gate first compares the maximum "
                 f"normalized `{MODEL}` cosine similarity (1 − Chroma cosine distance) with the measured "
                 "threshold at full precision. Equality passes. Below threshold the assistant returns "
@@ -261,11 +290,16 @@ def calibrate() -> tuple[dict, str, str]:
                 "and policies. AI helped propose and draft them before calibration.",
                 pd.DataFrame([{**r, "Outside corpus because": REASONS[r["id"]]} for r in oos]).to_markdown(index=False),
                 "### Threshold calibration",
-                "Each of the 24 dense rankings was computed once. For the sweep, a golden question counts as "
-                "allowed when it passes the similarity gate. The combined rate is (golden allowed + OOS "
-                "refused)/24. This measures gate decisions, not factual answer accuracy. Selection uses counts "
-                "before rounding.",
+                "Each of the 24 dense rankings was computed once. Generation ran once per question admitted at "
+                "the minimum cutoff. Higher cutoffs reuse the same context and greedy response for admitted "
+                "questions and return the gate refusal for newly blocked questions. The combined rate is "
+                "(golden non-abstaining answers + OOS refusals)/24. OOS refusals include gate blocks and "
+                "recognized model abstentions. Selection uses counts before rounding.",
                 pd.DataFrame(rows).to_markdown(index=False, floatfmt=".8f"), summary,
+                "### Gate-only diagnostic sweep",
+                "This diagnostic counts golden questions admitted and OOS questions blocked by similarity alone. "
+                "It preserves the original gate-based measurements.",
+                pd.DataFrame(gate_rows).to_markdown(index=False, floatfmt=".8f"),
                 "### Question-level gate decisions",
                 "Rows marked no identify incorrectly allowed or refused questions. The JSONL below retains "
                 "full-precision similarities for independent reconciliation.",
@@ -292,11 +326,7 @@ def _review_checks(original: bytes) -> None:
     """Use a synthetic 16 + 8 batch, including a score exactly on every sweep boundary."""
     original += b"## Task 6\n\nFrozen scores.\n"
     scores = [0.672473669052124, 0.625, *rag.THRESHOLDS] + [0.6] * 12 + [0.1] * 4
-    rows, threshold = sweep(scores[:16], scores[16:])
-    assert threshold == 0.25
-    config = {"selected_threshold": threshold, "thresholds": list(rag.THRESHOLDS),
-              "combined_counts_in_threshold_order": [r["Correct"] for r in rows],
-              "retrieval_method": rag.METHOD, "input_sha256": {"fixture": "abc"}}
+    threshold = min(rag.THRESHOLDS)
     records = []
     for i, score in enumerate(scores):
         group = "golden" if i < 16 else "near" if i < 20 else "far"
@@ -308,6 +338,12 @@ def _review_checks(original: bytes) -> None:
                                     None, [], "", False, None))
         records.append({"question": f"Question {i}", **label, "group": group,
                         "gate_allowed": allowed, **asdict(outcome)})
+
+    rows, _, best = sweep(records)
+    assert best == threshold
+    config = {"selected_threshold": best, "thresholds": list(rag.THRESHOLDS),
+              "combined_counts_in_threshold_order": [r["Correct"] for r in rows],
+              "retrieval_method": rag.METHOD, "input_sha256": {"fixture": "abc"}}
 
     def render(batch):
         decisions = [{"Question": r["question"], "Group": r["group"], "Dense cosine": r["top_dense_similarity"],
@@ -429,11 +465,21 @@ def lightweight_checks() -> None:
     assert "<customer_question>\nPrice of $context?\n</customer_question>" in prompt
     assert "<retrieved_context>\nZPOL-XX-01: costs $5.\n</retrieved_context>" in prompt
     assert "Answer only using the context below. If the answer is not in the context, say you do not know" in prompt
-    rows, best = sweep([0.30] * 16, [0.25] * 8)
+    def outcome(group, score, abstained=False):
+        allowed = rag.passes_gate(score, 0.25)
+        return {"group": group, "top_dense_similarity": score, "threshold": 0.25,
+                "generation_invoked": allowed, "refused": not allowed or abstained}
+
+    # One admitted golden question and one admitted OOS question abstain.
+    fixture = ([outcome("golden", 0.30)] * 15 + [outcome("golden", 0.30, abstained=True)]
+               + [outcome("near", 0.25)] * 7 + [outcome("far", 0.25, abstained=True)])
+    rows, gate_rows, best = sweep(fixture)
+    assert gate_rows[0]["Golden allowed"] == 16 and rows[0]["Golden answered"] == 15
+    assert gate_rows[0]["OOS blocked"] == 0 and rows[0]["OOS refused"] == 1
     assert rows[0]["Correct"] == 16 and rows[0]["Rate"] == 16 / 24
-    assert rows[1]["Golden share"] == rows[1]["OOS share"] == rows[1]["Rate"] == 1
+    assert rows[1]["Golden answered"] == 15 and rows[1]["OOS share"] == 1 and rows[1]["Rate"] == 23 / 24
     assert rows[2]["Correct"] == 8 and best == 0.30
-    tied, lowest = sweep([0.50] * 16, [0.10] * 8)
+    tied, _, lowest = sweep([outcome("golden", 0.50)] * 16 + [outcome("far", 0.10)] * 8)
     assert lowest == 0.25 and all(r["Correct"] == 24 for r in tied)
     assert not rag.passes_gate(float(np.nextafter(0.30, -np.inf)), 0.30) and rag.passes_gate(0.30, 0.30)
 

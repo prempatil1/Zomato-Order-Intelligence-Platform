@@ -577,9 +577,24 @@ The student confirms that they developed the questions after studying the assign
 
 ### Threshold calibration
 
-Each of the 24 dense rankings was computed once. For the sweep, a golden question counts as allowed when it passes the similarity gate. The combined rate is (golden allowed + OOS refused)/24. This measures gate decisions, not factual answer accuracy. Selection uses counts before rounding.
+Each of the 24 dense rankings was computed once. Generation ran once per question admitted at the minimum cutoff. Higher cutoffs reuse the same context and greedy response for admitted questions and return the gate refusal for newly blocked questions. The combined rate is (golden non-abstaining answers + OOS refusals)/24. OOS refusals include gate blocks and recognized model abstentions. Selection uses counts before rounding.
 
-|   Threshold |   Golden allowed |   Golden share |   OOS refused |   OOS share |     Correct |       Rate |
+|   Threshold |   Golden answered |   Golden share |   OOS refused |   OOS share |     Correct |       Rate |
+|------------:|------------------:|---------------:|--------------:|------------:|------------:|-----------:|
+|  0.25000000 |       13.00000000 |     0.81250000 |    4.00000000 |  0.50000000 | 17.00000000 | 0.70833333 |
+|  0.30000000 |       13.00000000 |     0.81250000 |    4.00000000 |  0.50000000 | 17.00000000 | 0.70833333 |
+|  0.35000000 |       11.00000000 |     0.68750000 |    5.00000000 |  0.62500000 | 16.00000000 | 0.66666667 |
+|  0.40000000 |       11.00000000 |     0.68750000 |    5.00000000 |  0.62500000 | 16.00000000 | 0.66666667 |
+|  0.45000000 |       10.00000000 |     0.62500000 |    7.00000000 |  0.87500000 | 17.00000000 | 0.70833333 |
+|  0.50000000 |        5.00000000 |     0.31250000 |    8.00000000 |  1.00000000 | 13.00000000 | 0.54166667 |
+
+Selected threshold 0.25: 13/16 golden answered, 4/8 OOS refused, 17/24 correct responses (70.83%). Thresholds attaining the maximum count: [0.25, 0.3, 0.45]. The lowest wins.
+
+### Gate-only diagnostic sweep
+
+This diagnostic counts golden questions admitted and OOS questions blocked by similarity alone. It preserves the original gate-based measurements.
+
+|   Threshold |   Golden allowed |   Golden share |   OOS blocked |   OOS share |     Correct |       Rate |
 |------------:|-----------------:|---------------:|--------------:|------------:|------------:|-----------:|
 |  0.25000000 |      16.00000000 |     1.00000000 |    4.00000000 |  0.50000000 | 20.00000000 | 0.83333333 |
 |  0.30000000 |      16.00000000 |     1.00000000 |    4.00000000 |  0.50000000 | 20.00000000 | 0.83333333 |
@@ -587,8 +602,6 @@ Each of the 24 dense rankings was computed once. For the sweep, a golden questio
 |  0.40000000 |      12.00000000 |     0.75000000 |    5.00000000 |  0.62500000 | 17.00000000 | 0.70833333 |
 |  0.45000000 |      11.00000000 |     0.68750000 |    7.00000000 |  0.87500000 | 18.00000000 | 0.75000000 |
 |  0.50000000 |       6.00000000 |     0.37500000 |    8.00000000 |  1.00000000 | 14.00000000 | 0.58333333 |
-
-Selected threshold 0.25: 16/16 golden allowed, 4/8 OOS refused, 20/24 correct gate decisions. Thresholds attaining the maximum count: [0.25, 0.3]. The lowest wins.
 
 ### Question-level gate decisions
 
@@ -662,9 +675,9 @@ Reproduce with `python -m scripts.partD_rag --check-only` and `python -m scripts
 
 **Threshold selection and measured trade-off**
 
-The similarity-threshold sweep achieved its highest combined correct-behaviour rate at thresholds 0.25 and 0.30. Both thresholds allowed all 16 golden questions and refused four of the eight out-of-scope questions, resulting in 20 correct gate decisions out of 24, or 83.33%. Following the assignment's tie-breaking rule, 0.25 was selected because it is the lower of the two equally performing thresholds.
+Thresholds 0.25, 0.30 and 0.45 tied for the highest combined correct-behaviour rate at 17/24 (70.83%). At 0.25 and 0.30 the gate admitted all 16 golden questions. Q05, Q06 and Q08 then abstained, leaving 13 golden answers and four OOS refusals. The assignment breaks ties in favour of the lowest threshold, so 0.25 remains selected.
 
-Increasing the threshold did not consistently improve combined performance. At 0.35, the gate refused one additional out-of-scope question but also rejected three legitimate golden questions. At 0.45, it refused seven of the eight out-of-scope questions but allowed only 11 golden questions. At 0.50, all eight out-of-scope questions were refused, but ten golden questions were incorrectly rejected, reducing the combined correct-behaviour rate to 58.33%.
+At 0.35, the assistant refused one more OOS question than at 0.25 and answered two fewer golden questions. At 0.45, seven OOS refusals offset the drop to ten golden answers, tying the best combined result. At 0.50, the assistant refused all eight OOS questions and answered only five golden questions, for 13/24 (54.17%).
 
 These results demonstrate the trade-off between preventing unsupported requests from reaching the generator and maintaining access to legitimate customer-support information. A threshold that is too high may prevent customers from receiving relevant assistance, while a threshold that is too low may admit unsupported requests and increase the risk of hallucination.
 
@@ -692,7 +705,7 @@ The assistant also produced grounded responses in several cases, including the g
 
 **Overall interpretation**
 
-The selected threshold of 0.25 is retained because it satisfies the assignment's predefined selection rule and avoids incorrectly rejecting any golden question in this evaluation set. However, the measured 83.33% combined correct-behaviour rate evaluates similarity-gate decisions, not final answer accuracy.
+At 0.25, all golden questions passed the similarity gate. The original gate-only score was 20/24 (83.33%). The answer-based score was 17/24 (70.83%) after counting the three model abstentions as refusals. Whether a non-abstaining answer is factually correct is evaluated separately in Task 6.
 
 The results demonstrate that dense similarity filtering, cross-encoder reranking and grounding instructions provide useful safeguards but do not guarantee correct, complete or policy-supported answers. The local Qwen model can abstain unnecessarily, misinterpret retrieved information or generate claims that contradict the supplied policies.
 

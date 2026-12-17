@@ -2,17 +2,17 @@
   "selected_threshold": 0.25,
   "retrieval_method": "cross-encoder",
   "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
-  "selection_criterion": "Maximize golden allowed + OOS refused; break ties by lower threshold.",
+  "selection_criterion": "Maximize golden answered + OOS refused; break ties by lower threshold.",
   "golden_count": 16,
   "oos_count": 8,
-  "combined_rate": 0.8333333333333334,
+  "combined_rate": 0.7083333333333334,
   "combined_counts_in_threshold_order": [
-    20,
-    20,
-    18,
     17,
-    18,
-    14
+    17,
+    16,
+    16,
+    17,
+    13
   ],
   "thresholds": [
     0.25,

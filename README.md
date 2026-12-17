@@ -257,7 +257,7 @@ The first command uses model-free fixtures. The second calibrates six thresholds
 
 At a maximum dense cosine similarity below 0.25, the assistant returns exactly `I don't have information about that. Please contact support.` without generation. Equality passes. The assistant fuses dense and BM25 candidates, reranks them with the Task 3 cross-encoder and gives the top three policies to cached Qwen.
 
-The gate admitted 16/16 golden questions and refused 4/8 out-of-scope questions, for 20/24 correct decisions (83.33%). Three golden responses were abstentions, leaving 13/16 non-abstaining answers. Gate performance does not measure factual accuracy. Task 6 evaluates the frozen golden responses.
+At 0.25 the assistant gave 13/16 non-abstaining golden answers and refused 4/8 out-of-scope questions, for 17/24 correct responses (70.83%). Thresholds 0.25, 0.30 and 0.45 tied, and the lowest won. The gate-only diagnostic was 20/24 (83.33%) because all 16 golden questions passed the gate, including the three that later abstained. Task 6 evaluates the factual accuracy of the frozen golden responses.
 
 ### Task 5 guardrails
 
@@ -415,7 +415,7 @@ Follow the [reproduction order](#reproduction-order) above. These are concise re
 | `python -m scripts.partD_evaluate_retrieval --check-only` | Retrieval, metric, selection and publication checks pass |
 | `python -m scripts.partD_evaluate_retrieval` | Reranking wins with Hit Rate@3 of 87.50% and MRR of 0.861979 |
 | `python -m scripts.partD_rag --check-only` | Task 4 model-free checks pass |
-| `python -m scripts.partD_rag` | Threshold 0.25, 16/16 golden allowed, 4/8 out-of-scope refused, 20/24 correct gate decisions |
+| `python -m scripts.partD_rag` | Threshold 0.25, 13/16 golden answered, 4/8 out-of-scope refused, 17/24 correct responses (70.83%) |
 | `python -m scripts.partD_guardrails --check-only` | Task 5 model-free checks pass, including the separate regression fixtures |
 | `python -m scripts.partD_guardrails` | Combined precision 75%, recall 60%, eight published sanitizer examples |
 | `python -m scripts.partD_judge --check-only` | Model-free checks pass and the evidence hash covers 16 frozen golden answers |
