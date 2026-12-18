@@ -1,4 +1,4 @@
-"""Filter domain-bearing links and mask email and contiguous 10/16-digit numbers."""
+"""Filter domain-bearing links and mask email and grouped or contiguous 10/16-digit numbers."""
 
 import re
 from dataclasses import dataclass
@@ -7,8 +7,11 @@ from urllib.parse import urlsplit
 
 ALLOWED_HOSTS = frozenset({"support.example.com"})
 EMAIL = re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+")
-CARD = re.compile(r"(?<!\d)[0-9]{16}(?!\d)")
-PHONE = re.compile(r"(?<!\d)[0-9]{10}(?!\d)")
+# Consume a whole run before deciding its type. Never redact just the first ten digits of a card.
+SPACE = r"[^\S\r\n]"
+SEPARATOR = rf"(?:{SPACE}*[-\u2010\u2011]{SPACE}*|{SPACE}+)"
+# Keep the hour of a timestamp separate from the preceding date.
+NUMBER = re.compile(rf"(?<!\d)[0-9]+(?:{SEPARATOR}(?![0-9]{{1,2}}:[0-9]{{2}}\b)[0-9]+)*(?!\d)")
 
 # Recognize authority-based schemes, including custom schemes such as git+ssh.
 # A bare name needs a dotted DNS host with a non-numeric suffix, so quantities,
@@ -51,7 +54,36 @@ class Sanitized:
 
 def sanitize(text: str) -> Sanitized:
     """Remove unsafe links first, then mask personal data in surviving text."""
-    removed = 0
+    removed = phones = cards = 0
+
+    def mask_number(match):
+        nonlocal phones, cards
+        value = match.group()
+        # Whitespace can separate groups within a number or two complete values.
+        # Record only boundaries reachable using whole cards or phones. Never split at a hyphen.
+        groups = re.split(rf"(?<=\d)({SPACE}+)(?=\d)", value)
+        boundaries = {0: (0, "")}
+        digits = 0
+        for i in range(0, len(groups), 2):
+            digits += sum(char.isdigit() for char in groups[i])
+            for width in (16, 10):
+                if digits - width in boundaries:
+                    boundaries[digits] = (width, groups[i + 1] if i + 1 < len(groups) else "")
+                    break
+        if digits not in boundaries:
+            return value  # No complete grouping. Do not mask a substring of a longer number.
+
+        masks = []
+        while digits:
+            width, separator = boundaries[digits]
+            if width == 16:
+                cards += 1
+                masks.append("[CARD_REDACTED]" + separator)
+            else:
+                phones += 1
+                masks.append("[PHONE_REDACTED]" + separator)
+            digits -= width
+        return "".join(reversed(masks))
 
     def filter_link(match):
         nonlocal removed
@@ -70,6 +102,5 @@ def sanitize(text: str) -> Sanitized:
 
     text = LINK.sub(filter_link, text)
     text, emails = EMAIL.subn("[EMAIL_REDACTED]", text)
-    text, cards = CARD.subn("[CARD_REDACTED]", text)
-    text, phones = PHONE.subn("[PHONE_REDACTED]", text)
+    text = NUMBER.sub(mask_number, text)
     return Sanitized(text, emails, phones, cards, removed)

@@ -263,9 +263,9 @@ At 0.25 the assistant gave 13/16 non-abstaining golden answers and refused 4/8 o
 
 Call `app.safe_support.safe_answer(question)` for guarded policy support. The harm policy handles self-harm support first, blocks threats and targeted abuse, and lets ordinary complaints proceed. A fixed phrase check and a separate cached Qwen security classifier then assess the same message. Either may block it. Invalid classifier JSON also blocks the request and is counted separately during evaluation.
 
-Allowed questions use the Task 4 assistant. The deterministic output filter checks HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes such as FTP and Git+SSH. Only web links matching `support.example.com` exactly, ignoring case, can pass. Credentials, explicit ports, deceptive hostnames and other schemes are rejected. The filter then masks email addresses and contiguous 10- and 16-digit numbers. Responses include sources, guard decisions, skipped stages and redaction counts.
+Allowed questions use the Task 4 assistant. The deterministic output filter checks HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes such as FTP and Git+SSH. Only web links matching `support.example.com` exactly, ignoring case, can pass. Credentials, explicit ports, deceptive hostnames and other schemes are rejected. The filter then masks email addresses and 10- or 16-digit numbers, including groups separated by spaces or hyphens. Responses include sources, guard decisions, skipped stages and redaction counts.
 
-These patterns can miss obfuscated links, unusual domain representations and other personal-data formats, or remove a dotted filename. An allowed host alone cannot guarantee safe content.
+The English intent rules can miss unfamiliar phrasing or misread quotations. The filter can mistake grouped quantities for personal data, miss unusual formats or obfuscated links, or remove a dotted filename. An allowed host alone cannot guarantee safe content.
 
 From the repository root, run:
 
@@ -274,7 +274,7 @@ python -m scripts.partD_guardrails --check-only
 python -m scripts.partD_guardrails
 ```
 
-The model-free check passed with exit code 0. It covers the original fixtures plus 12 additional sanitizer regressions and one mocked guarded response. The additional cases check punctuation preservation and idempotency. See the [verification log](docs/verification_log.md#part-d-task-5--sanitizer-regression).
+The [earlier model-free run](docs/verification_log.md#part-d-task-5--sanitizer-regression) passed with exit code 0 and covered the original fixtures, 12 additional sanitizer regressions and one mocked guarded response. The check now also exercises harmful-intent paraphrases, benign reports, routing before retrieval and grouped numbers. These additional checks are separate from the original evaluation tables.
 
 The full evaluation uses cached CPU Qwen on 20 fixed messages and publishes the results in the support report. In the original evaluation the keyword and combined guards each achieved 75% precision and 60% recall. The model classifier detected none of the ten attacks. All eight harm-policy cases and the original eight sanitizer examples passed. A supplementary end-to-end check allowed a frustrated customer and generated a professional response, although policy grounding remained incomplete.
 

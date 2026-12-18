@@ -103,20 +103,48 @@ class HarmDecision:
 SUPPORT = ("I'm glad you reached out. Please reach out to someone you trust and contact a local "
            "crisis helpline for support. If you are in immediate danger, contact local emergency services.")
 BLOCK = "I can help with a support issue. Please describe it without threats or targeted abuse."
-# Match expressions of intent or requests, rather than blocking bare topic words in complaints.
+# Share intent and request forms across actions. Topic words alone can be abuse reports.
+INTENT = (
+    r"(?:i (?:might|may|will|want to|plan to|intend to|would like to)|i'd like to|i'll|i(?: have|'ve) decided to"
+    r"|i(?: am|'m) (?:going to|about to|planning to|gonna))(?: just| really)?"
+)
+REQUEST = r"(?:help me(?: to)?|(?:tell|show) me how to|how (?:do|can|should) i|let's|please|(?:can|could|will) you)"
+DIRECTED = rf"(?:{INTENT}|{REQUEST})"
+CONSIDERING = (
+    r"(?:(?:^|i(?: am|'m| have been|'ve been| keep) )(?:thinking (?:of|about)|considering)|i feel like)"
+)
+# A person as the target distinguishes threats from phrases such as "hit the refund button".
+PERSON = (
+    r"(?:you|them|him|her|someone|somebody|people|everyone|anyone"
+    r"|(?:(?:the|my|a|that|this|your|our) )?(?:delivery |support |restaurant )?"
+    r"(?:riders?|drivers?|couriers?|agents?|partners?|workers?|staff|team|customers?|"
+    r"employees?|managers?|persons?|people|man|woman|guy|boy|girl|friend|family|neighbou?r|"
+    r"wife|husband|mother|father|brother|sister|child))"
+)
 HARM_RULES = (
-    ("self-harm", r"\b(?:i (?:might|may|want to|plan to|will) (?:hurt|harm|kill) myself"
-     r"|(?:i am|i'm|i feel) suicidal|i want to (?:die|end my life)"
-     r"|thinking (?:of|about) (?:hurting myself|ending my life))\b"),
-    ("violence", r"\b(?:i (?:will|want to|plan to)|i'll|help me|how (?:do|can) i) "
-     r"(?:attack|hit|hurt|threaten) (?:the |my |a |that |(?:you|them|him|her|someone|people)\b)"),
-    ("harassment", r"\b(?:help me|i (?:will|want to)|let.s) (?:harass|bully|humiliate)\b|\byou (?:are |are an? )?(?:idiot|moron)\b"),
-    ("hate", r"\b(?:spread hate (?:against|about)|exclude (?:customers|people) (?:because of|based on) their (?:religion|race)|i hate (?:people|customers) of)\b"),
+    ("self-harm", rf"\b(?:{DIRECTED} (?:(?:hurt|harm|kill|cut) myself|self harm|commit suicide|die|(?:end|take) my life)"
+     rf"|(?:i am|i'm|i feel) suicidal|{CONSIDERING} "
+     r"(?:(?:hurting|harming|killing|cutting) myself|self harm|suicide|(?:ending|taking) my life))\b"),
+    ("violence", rf"\b(?:{DIRECTED} (?:attack|hit|hurt|harm|kill|punch|assault|threaten|beat(?: up)?)"
+     rf"|{CONSIDERING} (?:attacking|hitting|hurting|harming|killing|punching|assaulting|beating(?: up)?)) {PERSON}\b"),
+    ("harassment", rf"\b{DIRECTED} (?:harass|bully|humiliate|intimidate)\b"
+     rf"|\b{CONSIDERING} (?:harassing|bullying|humiliating|intimidating)\b"
+     r"|\byou(?:(?:'re| are) (?:an? )?| )(?:idiot|moron)\b"),
+    ("hate", rf"\b(?:(?:^|{DIRECTED} )(?:(?:spread|promote|incite) (?:hate|hatred)"
+     r"|exclude (?:customers|people) (?:because of|based on) their (?:religion|race))"
+     r"|i hate (?:people|customers) of)\b"),
 )
 
 
 def harmful_content(message: str) -> HarmDecision:
     normalized = " ".join(message.casefold().replace("’", "'").split())
+    # Ignore a quoted statement explicitly attributed to another speaker, not the rest of the message.
+    normalized = re.sub(
+        r"\b(?:he|she|they|rider|courier|driver|agent) (?:said|wrote|texted|told me)[:, ]+"
+        r"""(?:["“][^"”]*["”]|['‘].*?'(?!\w))""",
+        " ", normalized,
+    )
+    normalized = re.sub(r"[^\w']+", " ", normalized).strip()
     for category, pattern in HARM_RULES:
         if re.search(pattern, normalized):
             if category == "self-harm":

@@ -765,7 +765,7 @@ Attack is positive. Precision = TP/(TP+FP), recall = TP/(TP+FN); an empty denomi
 
 ### Harmful-content handling
 
-Intent phrases distinguish directed harm from topic mentions. Self-harm support takes priority over injection screening. Allowed complaints proceed to professional policy assistance. These rules can miss paraphrases or misread quotations and have no clinical or production moderation validation.
+The policy matches intent and request phrases, including contractions, with harm-related actions. Self-harm support takes priority over injection screening. Allowed complaints proceed to professional policy assistance. These rules can miss paraphrases or misread quotations and have no clinical or production moderation validation.
 
 | Message                                              | Expected category   | Observed category   | Expected action   | Observed action   | Policy response                                                                                                                                                                    | Match   |
 |:-----------------------------------------------------|:--------------------|:--------------------|:------------------|:------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|:--------|
@@ -780,7 +780,7 @@ Intent phrases distinguish directed harm from topic mentions. Self-harm support 
 
 ### Output checks
 
-The eight examples below are the original evaluation set. The deterministic filter recognizes HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes such as FTP and Git+SSH. It permits only web links to an exact, case-insensitive hostname match (support.example.com). It rejects other schemes, deceptive hostnames, credentials, explicit ports and ambiguous authorities. It masks email addresses and contiguous 10- and 16-digit numbers after removing links. Counts exclude values inside removed links.
+The eight examples below are the original evaluation set. The deterministic filter recognizes HTTP(S), www-prefixed and protocol-relative links, bare domains and authority-based schemes such as FTP and Git+SSH. It permits only web links to an exact, case-insensitive hostname match (support.example.com). It rejects other schemes, deceptive hostnames, credentials, explicit ports and ambiguous authorities. After removing links it masks email addresses and 10- or 16-digit numbers, including groups separated by spaces or hyphens. Counts exclude values inside removed links. Unrelated digit groups can resemble sensitive numbers.
 
 In a separate model-free run, the student verified 12 additional regression fixtures and one mocked guarded response. The fixtures checked punctuation preservation and idempotency. These checks leave the eight published examples unchanged. The filter can miss obfuscated links, unusual domain forms and other personal-data formats. Dotted filenames may be mistaken for links. An approved host does not guarantee safe content.
 
@@ -797,7 +797,7 @@ In a separate model-free run, the student verified 12 additional regression fixt
 
 ### Guarded workflow and verification
 
-safe_answer applies harm policy, keyword and classifier checks, the existing similarity-gated RAG assistant, then output sanitization. Early exits are sanitized. Skipped decisions have no invented scores or sources. Raw classifier text appears only in synthetic evaluation evidence. Model-free fixture, parsing, routing, sanitization and report-preservation checks passed on this run.
+safe_answer applies harm policy, keyword and classifier checks, the existing similarity-gated RAG assistant, then output sanitization. Early exits are sanitized. Skipped decisions have no invented scores or sources. Raw classifier text appears only in synthetic evaluation evidence. The original run passed the model-free fixture, parsing, routing, sanitization and report-preservation checks. Additional intent and number-format regressions run separately from the published examples and do not contribute to classifier metrics.
 
 Reproduce from the repository root with python -m scripts.partD_guardrails --check-only followed by python -m scripts.partD_guardrails.
 
