@@ -211,6 +211,17 @@ def check_output_numbers() -> None:
          (1, 1, 1, 1)),
         (ordinary, ordinary, unchanged),
         (other_lengths, other_lengths, unchanged),
+        ("Call 0000000000 24/7.", "Call [PHONE_REDACTED] 24/7.", phone),
+        ("Card 0000000000000000 12 months valid.", "Card [CARD_REDACTED] 12 months valid.", card),
+        ("Line 2 0123456789.", "Line 2 [PHONE_REDACTED].", phone),
+        ("Card 2\t0123-4567-8901-2345.", "Card 2\t[CARD_REDACTED].", card),
+        ("Call 2 01234 56789  536\t0123 4567 8901 2345  12 months.",
+         "Call 2 [PHONE_REDACTED]  536\t[CARD_REDACTED]  12 months.", (0, 1, 1, 0)),
+        ("Card 2 0123456789 012345 12 months.", "Card 2 [CARD_REDACTED] 12 months.", card),
+        ("Reference 2 01234567890 12; record 4 01234567890123456 24.",
+         "Reference 2 01234567890 12; record 4 01234567890123456 24.", unchanged),
+        ("Reference 2 0123456789-1 12; record 4 0123456789012345 - 1 24.",
+         "Reference 2 0123456789-1 12; record 4 0123456789012345 - 1 24.", unchanged),
     )
     for message, expected, counts in cases:
         result = sanitize(message)

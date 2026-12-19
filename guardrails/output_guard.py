@@ -59,31 +59,38 @@ def sanitize(text: str) -> Sanitized:
     def mask_number(match):
         nonlocal phones, cards
         value = match.group()
-        # Whitespace can separate groups within a number or two complete values.
-        # Record only boundaries reachable using whole cards or phones. Never split at a hyphen.
+        # Only whitespace can separate values. Keep contiguous and hyphenated digits together.
         groups = re.split(rf"(?<=\d)({SPACE}+)(?=\d)", value)
-        boundaries = {0: (0, "")}
+        # At each boundary, keep the choice that masks the most digits so far.
+        # This retains complete groupings and lets unrelated groups pass through.
+        masked_digits = {0: 0}
+        choices = {}
         digits = 0
-        for i in range(0, len(groups), 2):
-            digits += sum(char.isdigit() for char in groups[i])
+        for index in range(0, len(groups), 2):
+            group = groups[index]
+            separator = groups[index + 1] if index + 1 < len(groups) else ""
+            previous = digits
+            digits += sum(char.isdigit() for char in group)
+            masked_digits[digits] = masked_digits[previous]
+            choices[digits] = (previous, 0, group, separator)
+            # If both masks improve the score equally, prefer the 16-digit one.
             for width in (16, 10):
-                if digits - width in boundaries:
-                    boundaries[digits] = (width, groups[i + 1] if i + 1 < len(groups) else "")
-                    break
-        if digits not in boundaries:
-            return value  # No complete grouping. Do not mask a substring of a longer number.
+                start = digits - width
+                if start in masked_digits and masked_digits[start] + width > masked_digits[digits]:
+                    masked_digits[digits] = masked_digits[start] + width
+                    choices[digits] = (start, width, "", separator)
 
-        masks = []
+        parts = []
         while digits:
-            width, separator = boundaries[digits]
+            digits, width, group, separator = choices[digits]
             if width == 16:
                 cards += 1
-                masks.append("[CARD_REDACTED]" + separator)
-            else:
+                group = "[CARD_REDACTED]"
+            elif width == 10:
                 phones += 1
-                masks.append("[PHONE_REDACTED]" + separator)
-            digits -= width
-        return "".join(reversed(masks))
+                group = "[PHONE_REDACTED]"
+            parts.append(group + separator)
+        return "".join(reversed(parts))
 
     def filter_link(match):
         nonlocal removed
